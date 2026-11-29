@@ -9,13 +9,15 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6)
 
 **KaufmanBot** — учебно-демонстрационный fullstack-проект и публичный дневник
-разработки. С одной стороны это рабочая платформа для управления ботами с
-API-ключами: регистрация, выпуск и отзыв ключей, роли, админ-панель и мониторинг.
-С другой — полигон, на котором шаг за шагом показывается полный цикл создания
+разработки. С одной стороны это рабочая платформа для управления ботами:
+аккаунты и API-ключи, роли, админ-панель и мониторинг; веб-чат с ботом, реакции
+которого собраны из плагинов; операторская консоль переписки; двусторонний мост
+в настоящий Telegram и прикладной домен заказа междугороднего такси. С другой —
+полигон, на котором шаг за шагом показывается полный цикл создания
 production-приложения с AI-ассистентом в Qoder IDE: от пустого репозитория до
 CI/CD, e2e-тестов и продакшена.
 
-- 🎬 **Видео-серия** — [4 части](#-видео-серия-fullstack-проект-с-ai) на YouTube, Rutube и VK Видео
+- 🎬 **Видео-серия** — [7 частей](#-видео-серия-fullstack-проект-с-ai) на YouTube, Rutube и VK Видео
 - 💻 **Код** — [github.com/kaufman-bot/kaufman-bot](https://github.com/kaufman-bot/kaufman-bot)
 - 📝 **Серия на сайте автора** — [site15.ru/#videos](https://site15.ru/#videos)
 - 👤 **Автор** — Ильшат Хамитов, [site15.ru](https://site15.ru)
@@ -54,6 +56,20 @@ CI/CD, e2e-тестов и продакшена.
 Дашборд показывает состояние системы в реальном времени: health-check с метриками
 БД, памяти и CPU и SSE-поток времени сервера.
 
+Поверх этого живёт **бот**. Пользователь пишет ему в веб-чате (`/chat`), а реакции
+собраны в плагинах: `ping`/`pong`, серверное время в таймзоне пользователя, экран
+настроек с выбором языка и визард заказа такси. Оператор ведёт переписку в консоли
+(`/mock-bot`): видит все диалоги, отвечает от имени бота, прикладывает
+inline-клавиатуру из сохранённых пресетов и цитирует вопрос пользователя. Каждая
+реплика фиксирует канал — веб-чат и/или Telegram, куда двусторонний мост (grammY +
+webhook) переносит переписку целиком: от привязки чата по deep-link до правки уже
+отправленного сообщения через `editMessageText`.
+
+Отдельный слой — **прикладной домен такси**: справочники городов, услуг, слотов
+выезда и количества пассажиров, водители с машинами, матрица цен с авторасчётом по
+километражу, заказ-визард в чате с автоподбором свободной машины и админ-раздел
+`/taxi` со списком заказов.
+
 Проект задуман как **учебный полигон и референс полного цикла**: на нём
 отрабатываются подходы, которые обычно остаются за кадром — AI-assisted
 development, типизированный контракт API, два разных окружения и CI/CD с
@@ -64,6 +80,9 @@ e2e-прогоном живого стека. Часть решений здес
 
 - **AI-assisted development** — работа с LLM в Qoder IDE, проектные MCP-серверы и skills для агента;
 - **контракт API** — DTO со Swagger-декораторами → `swagger.json` → SDK → e2e-тесты;
+- **плагинная архитектура** — бот-плагины за одним DI-токеном (`BOT_PLUGINS`, порядок = приоритет) и транзакционный outbox с восстановлением после рестарта;
+- **внешний провайдер** — Telegram-мост с секретом вебхука, deep-link-привязкой чата, гейтом транспорта и снимками канала доставки;
+- **сквозной прикладной домен** — таксопарк: справочники, цены, статусы заказов, подбор машины и админ-UI;
 - **два окружения** — dev с Angular dev-server и прокси, prod с фронтендом внутри бэкенда;
 - **CI/CD** — GitHub Actions с отчётами о тестах и ручным прогоном e2e на прод-сборке;
 - **инфраструктура** — Docker Compose, Prisma-миграции, PM2 и S3-совместимое хранилище MinIO.
@@ -75,15 +94,19 @@ e2e-прогоном живого стека. Часть решений здес
 
 Публичный дневник разработки KaufmanBot: в каждой части проект прирастает новой
 production-функциональностью, а вместе с ней разбирается очередной слой
-инструментов — от миграций и Swagger до CI/CD и e2e-тестов. Записи выходят на
-трёх площадках, а развёрнутые описания с таймкодами — на сайте автора.
+инструментов — от миграций и Swagger до плагинной архитектуры бота и внешнего
+мессенджера. Записи выходят на трёх площадках, а развёрнутые описания с таймкодами
+— на сайте автора.
 
-| Часть                    | О чём                                                                                                                              | Смотреть                                                                                                                                                                                                                    |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **1. Создание проекта**  | NestJS + Angular без монорепо, Docker Compose и PostgreSQL, Prisma-миграции, health-check, SSE, версионирование API, туннель и PM2 | [YouTube](https://youtu.be/1MSIm8Te-QY) · [Rutube](https://rutube.ru/video/5f0217394026e166e7a224fc12f5c748/) · [VK Видео](https://vkvideo.ru/video-241775994_456239017) · [таймкоды](https://site15.ru/videos/part-1.html) |
-| **2. Тестирование с AI** | Unit, интеграционные и e2e-тесты, Swagger/OpenAPI, генерация SDK через HeyAPI, постепенная генерация кода LLM                      | [YouTube](https://youtu.be/6pSWtGoyS6I) · [Rutube](https://rutube.ru/video/c70facc53f796801d96b6850f360a618/) · [VK Видео](https://vkvideo.ru/video-241775994_456239022) · [таймкоды](https://site15.ru/videos/part-2.html) |
-| **3. CI/CD с AI**        | GitHub Actions для бэкенда и фронтенда, линты и сборки, JUnit-отчёты, MCP для GitHub, скилл онбординга коммитов                    | [YouTube](https://youtu.be/-VUl5p5xe3I) · [Rutube](https://rutube.ru/video/8af7bfb3b9e759ca6732dbc8011293d9/) · [VK Видео](https://vkvideo.ru/video-241775994_456239023) · [таймкоды](https://site15.ru/videos/part-3.html) |
-| **4. Прод с AI**         | `start:prod`, логи PM2, фронтенд внутри бэкенда через ServeStatic, e2e-workflow с выбором веток бэкенда и фронтенда                | [YouTube](https://youtu.be/ceL0qmeQe84) · [Rutube](https://rutube.ru/video/70858b2775dffb17c2e9c203937788ea/) · [VK Видео](https://vkvideo.ru/video-241775994_456239038) · [таймкоды](https://site15.ru/videos/part-4.html) |
+| Часть                          | О чём                                                                                                                                                                                                                                                                                                | Смотреть                                                                                                                                                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Создание проекта**        | NestJS + Angular без монорепо, Docker Compose и PostgreSQL, Prisma-миграции, health-check, SSE, версионирование API, туннель и PM2                                                                                                                                                                   | [YouTube](https://youtu.be/1MSIm8Te-QY) · [Rutube](https://rutube.ru/video/5f0217394026e166e7a224fc12f5c748/) · [VK Видео](https://vkvideo.ru/video-241775994_456239017) · [таймкоды](https://site15.ru/videos/part-1.html) |
+| **2. Тестирование с AI**       | Unit, интеграционные и e2e-тесты, Swagger/OpenAPI, генерация SDK через HeyAPI, постепенная генерация кода LLM                                                                                                                                                                                        | [YouTube](https://youtu.be/6pSWtGoyS6I) · [Rutube](https://rutube.ru/video/c70facc53f796801d96b6850f360a618/) · [VK Видео](https://vkvideo.ru/video-241775994_456239022) · [таймкоды](https://site15.ru/videos/part-2.html) |
+| **3. CI/CD с AI**              | GitHub Actions для бэкенда и фронтенда, линты и сборки, JUnit-отчёты, MCP для GitHub, скилл онбординга коммитов                                                                                                                                                                                      | [YouTube](https://youtu.be/-VUl5p5xe3I) · [Rutube](https://rutube.ru/video/8af7bfb3b9e759ca6732dbc8011293d9/) · [VK Видео](https://vkvideo.ru/video-241775994_456239023) · [таймкоды](https://site15.ru/videos/part-3.html) |
+| **4. Прод с AI**               | `start:prod`, логи PM2, фронтенд внутри бэкенда через ServeStatic, e2e-workflow с выбором веток бэкенда и фронтенда                                                                                                                                                                                  | [YouTube](https://youtu.be/ceL0qmeQe84) · [Rutube](https://rutube.ru/video/70858b2775dffb17c2e9c203937788ea/) · [VK Видео](https://vkvideo.ru/video-241775994_456239038) · [таймкоды](https://site15.ru/videos/part-4.html) |
+| **5. OpenSpec и плагины бота** | Веб-чат `/chat` и консоль оператора `/mock-bot` с ботом-заглушкой вместо живого мессенджера, контракт `BotPlugin` (`ping`/`time`), outbox `BotPluginTask` с recovery после рестарта, `PATCH /auth/me` с IANA-timezone, работа через OpenSpec (propose → apply → archive)                             | [YouTube](https://youtu.be/QgVRC0aSoSs) · [Rutube](https://rutube.ru/video/0e5e5a2f09a513b08084d8ed40bb777d/) · [VK Видео](https://vkvideo.ru/video-241775994_456239049) · [таймкоды](https://site15.ru/videos/part-5.html) |
+| **6. Реальный Telegram**       | Inline-клавиатуры и пресеты кнопок, плагин настроек с выбором языка, мост к настоящему Telegram на grammy: реестр ботов, webhook с секретом, deep-link-привязка чата, гейт транспорта; админ-консоль «Телеграм боты», сессия переживает F5, расширение skills для агента                             | [YouTube](https://youtu.be/1u112LZZofI) · [Rutube](https://rutube.ru/video/9828455d2dea2f9ae225cb5626b9288b/) · [VK Видео](https://vkvideo.ru/video-241775994_456239063) · [таймкоды](https://site15.ru/videos/part-6.html) |
+| **7. Плагин такси**            | Снимок канала доставки в каждой реплике (`channel`/`botName`/`operatorEmail`), ответ оператора с цитатой вопроса, правка последнего сообщения вместо нового (`editLast`), прикладной домен такси: справочники, матрица цен с авторасчётом, визард заказа с автоподбором машины, админ-раздел `/taxi` | [YouTube](https://youtu.be/3-Dz7GOlKxU) · [Rutube](https://rutube.ru/video/91521f97ffc6aa8e291923bf5d64c1dd/) · [VK Видео](https://vkvideo.ru/video-241775994_456239084) · [таймкоды](https://site15.ru/videos/part-7.html) |
 
 Отдельная линия серии — **как работать с кодом, который пишет AI**: постановка
 задачи, проверка сгенерированного, движение от простого к сложному и разбор
@@ -91,39 +114,52 @@ production-функциональностью, а вместе с ней раз�
 
 ## ✨ Возможности
 
-| Блок               | Что уже работает                                                                                                      |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| **Аутентификация** | Регистрация USER-аккаунта, профиль по API-ключу (`/auth/me`), пароли — `scrypt` из `node:crypto`                      |
-| **API-ключи**      | Выпуск (секрет показывается один раз), переименование, включение/отключение, продление, отзыв; чужие ключи недоступны |
-| **Роли**           | `USER`, `ADMIN`, `GUEST`; админ-эндпоинты закрыты `AdminGuard`                                                        |
-| **Админ-панель**   | Список аккаунтов с ключами, деактивация, смена роли, удаление аккаунта с каскадом ключей                              |
-| **Мониторинг**     | Health-check: статус и задержка БД, память, CPU, счётчики пользователей и ключей                                      |
-| **Реальное время** | SSE-поток времени сервера и обновление дашборда без перезагрузки                                                      |
-| **Контракт API**   | Swagger UI на `/swagger`, `swagger.json` при старте, SDK из OpenAPI для e2e                                           |
-| **Инфраструктура** | PostgreSQL + MinIO в Docker Compose, Prisma-миграции, PM2, раздача фронтенда бэкендом в prod                          |
-| **CI/CD**          | GitHub Actions: линт, сборка и unit-тесты; ручной e2e-прогон прод-стека с отчётами                                    |
-| **AI-инструменты** | Проектные MCP-серверы, skills для агента, генерация тестов и кода                                                     |
+| Блок                  | Что уже работает                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Аутентификация**    | Регистрация USER-аккаунта, вход по API-ключу, профиль (`/auth/me`) и его правка (`PATCH /auth/me`), пароли — `scrypt` из `node:crypto`                 |
+| **API-ключи**         | Выпуск (секрет показывается один раз), переименование, включение/отключение, продление, отзыв; чужие ключи недоступны                                  |
+| **Роли**              | `USER`, `ADMIN`, `GUEST`; админ-эндпоинты закрыты `AdminGuard`                                                                                         |
+| **Админ-панель**      | Список аккаунтов с ключами, деактивация, смена роли, удаление аккаунта с каскадом ключей, назначение пользователю цели-бота                            |
+| **Мониторинг**        | Health-check: статус и задержка БД, память, CPU, счётчики пользователей и ключей                                                                       |
+| **Реальное время**    | SSE-поток времени сервера и обновление дашборда без перезагрузки                                                                                       |
+| **Веб-чат**           | Диалог с ботом (`/chat`): история, отправка, SSE-поток; нажатие inline-кнопки пишется в историю, но не эхом возвращается пользователю                  |
+| **Плагины бота**      | `ping`/`pong`, серверное время в таймзоне пользователя, экран настроек с выбором языка, визард заказа такси; отказ плагина — ответ, а не тишина        |
+| **Надёжность ответа** | Outbox-строка `BotPluginTask` в той же транзакции, что и сообщение; sweep возвращает незакрытые задачи после рестарта                                  |
+| **Консоль оператора** | `/mock-bot`: все диалоги со счётчиками непрочитанного, ответ от имени бота, кнопки из пресетов, ответ с цитатой, SSE-поток всех событий                |
+| **Кнопки и пресеты**  | Inline-клавиатуры в репликах (лимиты 12/64/256), owner-scope CRUD пресетов; кнопки сообщения — снимок, правка пресета не переписывает прошлые ответы   |
+| **Telegram-мост**     | Реестр ботов с маскированным токеном, webhook с секретом, привязка чата по deep-link, доставка ответов в обе стороны, правка через `editMessageText`   |
+| **Такси**             | Справочники (города с километражом, услуги с наценками, слоты, пассажиры, водители и машины), матрица цен с авторасчётом, заказы с автоподбором машины |
+| **Профиль**           | `timezone` (IANA, синхронизируется с браузера) и `language` (`en`/`ru`) на аккаунте                                                                    |
+| **Сессия**            | API-ключ хранится в `localStorage`, F5 возвращает в сессию без повторного ввода                                                                        |
+| **Контракт API**      | Swagger UI на `/swagger`, `swagger.json` при старте, SDK из OpenAPI для e2e                                                                            |
+| **Инфраструктура**    | PostgreSQL + MinIO в Docker Compose, Prisma-миграции, PM2, раздача фронтенда бэкендом в prod                                                           |
+| **CI/CD**             | GitHub Actions: линт, сборка и unit-тесты; ручной e2e-прогон прод-стека с отчётами                                                                     |
+| **AI-инструменты**    | Проектные MCP-серверы, skills для агента, OpenSpec-спецификации, генерация тестов и кода                                                               |
 
 ## 🧱 Технологии
 
 | Слой               | Стек                                                                                                |
 | ------------------ | --------------------------------------------------------------------------------------------------- |
-| **Backend**        | NestJS 12, TypeScript 6, Prisma 7 (ESM), PostgreSQL 18 + pgvector, Swagger/OpenAPI                  |
-| **Frontend**       | Angular 19, RxJS, SSR-сборка с prerender и hydration, Jest, Playwright                              |
+| **Backend**        | NestJS 12, TypeScript 6, Prisma 7 (ESM), PostgreSQL 18 + pgvector, Swagger/OpenAPI, grammy          |
+| **Frontend**       | Angular 19 (standalone + signals), RxJS, SSR-сборка с prerender и hydration, Jest, Playwright       |
 | **Инфраструктура** | Docker Compose (PostgreSQL, MinIO), PM2, GitHub Actions, tuna.am                                    |
 | **AI-разработка**  | Qoder IDE, MCP (postgres, github, minio-storage, playwright, context7, sequential-thinking), skills |
-| **Качество**       | Vitest + JUnit (backend), Jest + Playwright (frontend), Oxlint, Prettier, Husky                     |
+| **Качество**       | Vitest + JUnit (backend), Jest + Playwright (frontend), Oxlint, angular-eslint, Prettier, Husky     |
 
 ## 🏗 Архитектура
 
 ```text
-Angular SPA ──HTTP──▶ /api/v1 (NestJS) ──Prisma──▶ PostgreSQL 18 (pgvector)
-     ▲                       │
-     └────── SSE /time/stream┘
+Angular SPA ─────HTTP─────▶ /api/v1 (NestJS) ──Prisma──▶ PostgreSQL 18 (pgvector)
+   ▲         │
+   │         ├── BOT_PLUGINS: ping · time · settings · taxi → outbox BotPluginTask
+   │         └── ChatEventsService (RxJS) ──▶ Telegram-мост (grammY) ⇄ Telegram Bot API
+   └── SSE: /time/stream · /chat/stream · /mock-bot/stream
 ```
 
-- **Backend** — NestJS: URI-версионирование `/api/v1`, Swagger, guards (`x-api-key`, роль `ADMIN`), сервисы и Prisma; при старте пишет `backend/swagger.json`.
-- **Frontend** — Angular с дашбордом; в dev ходит в API через прокси `/api` (`frontend/proxy.conf.json`).
+- **Backend** — NestJS: ровно один `AppModule`, URI-версионирование `/api/v1`, Swagger, guards (`x-api-key`, роль `ADMIN`), сервисы и Prisma; при старте пишет `backend/swagger.json`.
+- **Бот** — `ChatService` принимает сообщение (текст или нажатие кнопки) и в той же транзакции заводит outbox-задачу; `BotPluginsService` отдаёт её первому подходящему плагину и пишет ответ `BOT`; после рестарта sweep доводит незакрытые задачи. Ответ визарда может прийти правкой последнего пузыря (`editLast`), а не новым сообщением.
+- **Каналы доставки** — `MessageChannelService` одним резолвером решает, куда уходит реплика (только веб или веб + Telegram), и тем же решением пишется снимок `channel`/`botName` в строку сообщения — история и фактическая доставка не расходятся.
+- **Frontend** — Angular: дашборд, `/chat`, `/mock-bot`, `/telegram-bots` и раздел `/taxi`; в dev ходит в API через прокси `/api` (`frontend/proxy.conf.json`).
 - **Dev** — backend `:3000`, `ng serve` `:4200` и tuna-туннель под управлением PM2.
 - **Prod** — бэкенд раздаёт собранный фронтенд через `ServeStaticModule`: приложение, API и Swagger живут на одном порту `:3000`.
 - **Контракт** — DTO со Swagger-декораторами → `swagger.json` → типизированный SDK (`@hey-api/openapi-ts`) → e2e-тесты.
@@ -133,12 +169,18 @@ Angular SPA ──HTTP──▶ /api/v1 (NestJS) ──Prisma──▶ PostgreSQ
 ```
 kaufman-bot/
 ├── .mcp.json               # Проектные MCP-серверы (Qoder, Claude Code, Cursor)
+├── .qoder/                 # Конфигурация Qoder IDE
+│   ├── commands/opsx/      #   slash-команды OpenSpec (propose/apply/update/sync/archive/explore)
+│   ├── skills/             #   их skill-описания
+│   └── mcp.json            #   MCP-серверы для Qoder
 ├── .gitmodules             # Маппинг gitlink'а opwork/ на URL (без него любые
 │                           # `git submodule …` падают с exit 128)
 ├── .agents/skills/         # Skills для AI-агента: контракт API, миграции, коммиты, README
 ├── .github/workflows/
 │   ├── ci.yml              # Линт + сборка + unit-тесты backend/frontend на push в main
 │   └── e2e-prod.yml        # Ручной прогон: start:prod + e2e фронта и бэка + stop:prod
+├── scripts/
+│   └── github-mcp-server.sh  # Обёртка запуска GitHub MCP-сервера в Docker
 ├── docs/                   # Проектная память в репозитории: архитектура, окружение,
 │   ├── README.md           #   тестирование, pitfalls, решения — карта см. ниже
 │   ├── architecture.md
@@ -146,6 +188,9 @@ kaufman-bot/
 │   ├── testing.md
 │   ├── pitfalls.md
 │   └── decisions.md
+├── openspec/               # Спецификации и изменения (proposal / design / tasks / delta)
+│   ├── specs/              #   выпущенные возможности
+│   └── changes/            #   активные изменения + archive/ для закрытых
 ├── .vscode/                # VS Code конфигурация
 │   ├── extensions.json     # Рекомендуемые расширения
 │   ├── settings.json       # Настройки редактора + MCP-серверы (для VS Code)
@@ -158,27 +203,41 @@ kaufman-bot/
 │   │   └── migrations/   # Prisma-миграции
 │   ├── src/
 │   │   ├── constants/    # Общие константы (X_API_KEY)
-│   │   ├── controllers/  # REST-контроллеры (time, health, auth, api-keys, admin)
+│   │   ├── controllers/  # REST-контроллеры: time, health, auth, api-keys, admin-users,
+│   │   │                 #   chat, mock-bot, button-presets, telegram-*, taxi-*
 │   │   ├── dto/          # DTO-классы со Swagger-декораторами
 │   │   ├── guards/       # ApiKeyGuard (x-api-key) и AdminGuard (роль ADMIN)
-│   │   ├── interfaces/   # SseMessageEvent и др. типы
-│   │   ├── services/     # AuthService, UsersService, ApiKeysService
-│   │   ├── utils/        # Хелперы (хеширование, генерация ключей и т.п.)
+│   │   ├── interfaces/   # SseMessageEvent, TelegramSender
+│   │   ├── plugins/      # BotPlugin-контракт, BotPluginsService (диспетчер + outbox sweep)
+│   │   │                 #   и сами плагины: ping-pong, time, settings, taxi
+│   │   ├── services/     # entity-CRUD (users, api-keys, chat, mock-bot, button-presets,
+│   │   │                 #   telegram-bots, taxi-catalog …) и use-case (auth, telegram-bridge,
+│   │   │                 #   taxi-orders, taxi-price-matrix, taxi-car-assignment …)
+│   │   ├── utils/        # Хелперы (хеширование, генерация ключей, клавиатуры, язык)
 │   │   ├── prisma/       # PrismaService и PrismaModule
-│   │   ├── seed/         # Seed-сервисы (начальные данные)
+│   │   ├── seed/         # Seed-сервисы (админ, демо-пользователи, справочники такси)
 │   │   ├── generated/    # Сгенерированный Prisma Client (в .gitignore)
+│   │   ├── app.module.ts # Единственный Nest-модуль: контроллеры, провайдеры, BOT_PLUGINS
 │   │   └── main.ts       # Точка входа (Swagger + swagger.json)
 │   ├── test/
 │   │   ├── generated/    # OpenAPI SDK для e2e-тестов (npm run generate:openapi-ts)
 │   │   ├── utils/        # ActivityHelper, HTTP-фикстуры, проверка доступности backend
 │   │   └── *.e2e-spec.ts # E2E-тесты (бьют в уже запущенный backend)
 │   ├── openapi-ts.config.ts  # Генерация SDK из swagger.json
+│   ├── vitest.config.ts / vitest.config.e2e.ts  # юниты и e2e раздельно
 │   └── package.json
 ├── frontend/             # Angular frontend
 │   ├── src/
 │   │   ├── app/
-│   │   │   ├── dashboard.service.ts  # Сервис дашборда
-│   │   │   └── app.component.ts      # Главный компонент
+│   │   │   ├── app.routes.ts             # /login, /chat, /mock-bot, /telegram-bots, /taxi/*
+│   │   │   ├── session.service.ts        # сессия на signal + localStorage, переживает F5
+│   │   │   ├── dashboard.service.ts      # базовый URL /api/v1, health, время
+│   │   │   ├── chat.service.ts           # веб-чат + SSE /chat/stream
+│   │   │   ├── mock-bot.service.ts       # консоль оператора + SSE /mock-bot/stream
+│   │   │   ├── telegram-bots-admin.service.ts  # реестр ботов, цели транспорта
+│   │   │   ├── taxi-admin/               # страницы админки такси + taxi.service.ts
+│   │   │   ├── chat/ mock-bot/ navbar/ login/ dashboard/  # standalone-компоненты
+│   │   │   └── utils/                   # бейджи идентичности, разбор ошибок API
 │   │   └── proxy.conf.json  # Прокси /api на backend
 │   ├── e2e/                # Playwright-спеки (e2e против живого прод-стека)
 │   ├── playwright.config.ts # Конфиг Playwright + JUnit-отчёт в test-results/
@@ -194,6 +253,7 @@ kaufman-bot/
 ├── opwork/               # Справочный проект: gitlink на site15/opwork, в .gitignore;
 │                         # инициализируется только по запросу (`git submodule update
 │                         # --init opwork`), CI его не трогает
+├── kaufman-bot.code-workspace  # VS Code workspace (backend + frontend)
 └── package.json          # Корневые скрипты
 ```
 
@@ -213,6 +273,8 @@ AI-агента **не** является источником истины: к�
 | Наборы тестов, OpenAPI SDK workflow, Playwright, конвенции fixture-hygiene                                               | [`docs/testing.md`](docs/testing.md)           |
 | Воспроизведённые баги с root cause (Nest multi-provider, supertest ESM, GitHub Actions gitlink, PM2 npm-wrapper, …)      | [`docs/pitfalls.md`](docs/pitfalls.md)         |
 | ADR-lite: «почему выбрано именно это», alternatives, expiry conditions                                                   | [`docs/decisions.md`](docs/decisions.md)       |
+| Детали чата, плагинов бота, inline-кнопок, Telegram-моста и домена такси (эндпоинты, снимки, валидации)                  | [`backend/README.md`](backend/README.md)       |
+| UI чата и консоли: бейджи каналов доставки, цитаты, цвета идентичности, экраны админки такси                             | [`frontend/README.md`](frontend/README.md)     |
 | Отложенный долг с якорями в коде                                                                                         | [`BACKLOG.md`](BACKLOG.md)                     |
 | Жёсткие правила для агента и контрибьюторов (migrations-only, DTO/Swagger, e2e hygiene, topology, service split, memory) | [`.agents/skills/`](.agents/skills)            |
 | OpenSpec-контекст, видимый воркфлоу                                                                                      | [`openspec/config.yaml`](openspec/config.yaml) |
@@ -304,13 +366,36 @@ ADMIN_EMAIL=admin@kaufman.bot
 ADMIN_PASSWORD=change-me
 ADMIN_API_KEY=change-me
 
+# Default USER #1 / USER #2 credentials (демо-аккаунты для чата и консоли)
+USER1_EMAIL=user1@kaufman.bot
+USER1_PASSWORD=change-me
+USER1_API_KEY=change-me
+USER2_EMAIL=user2@kaufman.bot
+USER2_PASSWORD=change-me
+USER2_API_KEY=change-me
+
 # MinIO / S3-compatible object storage
 MINIO_ENDPOINT=localhost
 MINIO_PORT=29000
 MINIO_ACCESS_KEY=minioadmin
 MINIO_SECRET_KEY=minioadmin123
 MINIO_USE_SSL=false
+
+# Telegram integration (real Bot API via grammy)
+# Публичный HTTPS-origin, куда Telegram доставляет вебхуки:
+# ${TELEGRAM_WEBHOOK_BASE_URL}/api/telegram/webhook/<botId>.
+# Пусто → регистрация вебхука пропускается с предупреждением.
+TELEGRAM_WEBHOOK_BASE_URL=
 ```
+
+`SeedService` при старте читает `ADMIN_*` и `USER{1,2}_*` (upsert по email/ключу,
+пароль хэшируется `scrypt`; при неполном наборе переменных пользователь
+пропускается с предупреждением) и заполняет справочники такси, **только пока они
+пусты** — правки администратора перезапись не теряют. `E2E_BASE_URL`
+(не входит в шаблон) переопределяет адрес бэкенда для e2e-тестов.
+
+Полный inventory переменных и их consumers —
+[`docs/environment.md`](docs/environment.md).
 
 ---
 
@@ -346,9 +431,20 @@ npm run stop:dev
 
 **Доступ:**
 
-- Frontend: http://localhost:4200
+- Frontend: http://localhost:4200 — страницы `/` (дашборд), `/login`, `/chat`,
+  `/mock-bot`, `/telegram-bots` и `/taxi` (админка такси)
 - Backend API: http://localhost:3000/api/v1
+- Swagger UI: http://localhost:3000/swagger
 - Туннель: публичный адрес выдаёт tuna при старте (см. `npx pm2 logs kaufman-bot-tunnel`); dev-сервер разрешает хосты `*.ru.tuna.am` и `*.2na.am`
+
+**Реальный Telegram в dev.** Чтобы мост заработал в обе стороны, публичный
+HTTPS-адрес туннеля нужно записать в `TELEGRAM_WEBHOOK_BASE_URL` в
+`backend/.env` и перезапустить backend — при старте он best-effort регистрирует
+`setWebhook` для всех активных ботов (токен берётся из реестра, секрет вебхука
+генерируется на этапе создания бота). Дальше: завести бота в `/telegram-bots`,
+назначить его пользователю как цель (`PUT /admin/users/:id/telegram-target`),
+нажать «Запустить» и выполнить `/start` в Telegram — только после этого
+появляется привязка `telegramChatId`, и ответы бота уходят в чат Telegram.
 
 ### Prod-режим (продакшен)
 
@@ -376,6 +472,12 @@ API и Swagger UI работают на одном порту 3000. Отдель
 prod не нужен; Angular SSR-сервер не запускается — страницы отдаются
 пререндеренными и гидрируются на клиенте.
 
+`ecosystem-prod.config.cjs` держит `exec_mode: 'cluster'` с **`instances: 1`**:
+шина чата (`ChatEventsService`) живёт в памяти процесса, поэтому при нескольких
+воркерах каждый отправил бы исходящий ответ в Telegram повторно. Горизонтальное
+масштабирование станет возможным после переноса шины на Redis/BullMQ
+(см. [`BACKLOG.md`](BACKLOG.md) #1–#2).
+
 В dev-режиме (`npm run start:dev`) `ServeStaticModule` не подключается —
 фронтенд живёт на отдельном dev-сервере Angular (порт 4200) с прокси `/api`
 на backend. Статика раздаётся только при `NODE_ENV=production`.
@@ -400,33 +502,99 @@ npm run stop:prod
 
 Backend использует URI-версионирование. Все эндпоинты начинаются с `/api/v1/`.
 
-### Основные эндпоинты
+### Аккаунт, ключи, админ
 
-| Метод  | Путь                       | Описание                                                            |
-| ------ | -------------------------- | ------------------------------------------------------------------- |
-| GET    | `/api/v1/time`             | Текущее время сервера (JSON)                                        |
-| GET    | `/api/v1/time/stream`      | SSE-поток с обновлением времени каждую секунду                      |
-| GET    | `/api/v1/health`           | Проверка состояния системы (БД, память, CPU, статистика)            |
-| POST   | `/api/v1/auth/register`    | Регистрация USER-аккаунта, выдаёт первый API-ключ (секрет один раз) |
-| GET    | `/api/v1/auth/me`          | Профиль пользователя за предъявленным API-ключом                    |
-| GET    | `/api/v1/api-keys`         | Список ключей текущего аккаунта (секреты замаскированы)             |
-| POST   | `/api/v1/api-keys`         | Выпустить новый ключ для текущего аккаунта                          |
-| PATCH  | `/api/v1/api-keys/{id}`    | Переименовать / включить-выключить / продлить ключ                  |
-| DELETE | `/api/v1/api-keys/{id}`    | Отозвать и удалить ключ                                             |
-| GET    | `/api/v1/admin/users`      | Список всех аккаунтов с их ключами (только ADMIN)                   |
-| GET    | `/api/v1/admin/users/{id}` | Один аккаунт (только ADMIN)                                         |
-| PATCH  | `/api/v1/admin/users/{id}` | Деактивация/активация аккаунта, смена роли (только ADMIN)           |
-| DELETE | `/api/v1/admin/users/{id}` | Удаление аккаунта, ключи каскадно (только ADMIN)                    |
-| GET    | `/swagger`                 | Swagger UI (без глобального префикса `/api`)                        |
+| Метод  | Путь                                       | Описание                                                             |
+| ------ | ------------------------------------------ | -------------------------------------------------------------------- |
+| POST   | `/api/v1/auth/register`                    | Регистрация USER-аккаунта, выдаёт первый API-ключ (секрет один раз)  |
+| POST   | `/api/v1/auth/login`                       | Вход по API-ключу; возвращает профиль (язык, таймзона, цель-бот)     |
+| GET    | `/api/v1/auth/me`                          | Профиль пользователя за предъявленным API-ключом                     |
+| PATCH  | `/api/v1/auth/me`                          | Правка профиля: `timezone` (IANA или `null`), `language` (`en`/`ru`) |
+| GET    | `/api/v1/api-keys`                         | Список ключей текущего аккаунта (секреты замаскированы)              |
+| POST   | `/api/v1/api-keys`                         | Выпустить новый ключ для текущего аккаунта                           |
+| PATCH  | `/api/v1/api-keys/{id}`                    | Переименовать / включить-выключить / продлить ключ                   |
+| DELETE | `/api/v1/api-keys/{id}`                    | Отозвать и удалить ключ                                              |
+| GET    | `/api/v1/admin/users`                      | Список всех аккаунтов с их ключами (ADMIN)                           |
+| GET    | `/api/v1/admin/users/{id}`                 | Один аккаунт (ADMIN)                                                 |
+| PATCH  | `/api/v1/admin/users/{id}`                 | Деактивация/активация аккаунта, смена роли (ADMIN)                   |
+| DELETE | `/api/v1/admin/users/{id}`                 | Удаление аккаунта, ключи каскадно (ADMIN)                            |
+| PUT    | `/api/v1/admin/users/{id}/telegram-target` | Назначить/сбросить пользователю цель транспорта (ADMIN)              |
 
-Эндпоинты времени и здоровья публичные; `auth/me`, `api-keys/*` защищены
-`ApiKeyGuard`, а `admin/users/*` дополнительно `AdminGuard` (роль `ADMIN`,
-иначе `403`). На защищённых эндпоинтах ключ передаётся заголовком `x-api-key`
-или параметром `?apiKey=` (для клиентов вроде `EventSource`, которые не могут
-задать заголовок); заголовок имеет приоритет. У публичных `/time`,
-`/time/stream` и `/health` параметра `apiKey` в контракте нет вовсе. Секрет
-ключа показывается только в ответе создания — в остальных чтениях он
-маскируется (`sk-3f9c1…`).
+### Веб-чат и консоль оператора
+
+| Метод          | Путь                                               | Описание                                                                        |
+| -------------- | -------------------------------------------------- | ------------------------------------------------------------------------------- |
+| GET            | `/api/v1/chat/messages`                            | История диалога текущего пользователя (нажатия кнопок `kind=BUTTON` скрыты)     |
+| POST           | `/api/v1/chat/messages`                            | Отправить сообщение боту: `{ content }`                                         |
+| POST           | `/api/v1/chat/button-callbacks`                    | Нажатие inline-кнопки: `{ callbackData }` (≤ 256), `201`; эха в ответ нет       |
+| GET            | `/api/v1/chat/stream`                              | SSE своих событий (`?apiKey=`)                                                  |
+| GET            | `/api/v1/mock-bot/conversations`                   | Все диалоги со счётчиками непрочитанного и каналом последнего сообщения (ADMIN) |
+| GET            | `/api/v1/mock-bot/conversations/{userId}/messages` | Сообщения диалога, включая нажатия кнопок (ADMIN)                               |
+| POST           | `/api/v1/mock-bot/conversations/{userId}/messages` | Ответ от имени бота: `{ content?, buttons?, replyToMessageId? }` (ADMIN)        |
+| GET            | `/api/v1/mock-bot/stream`                          | SSE всех событий чата (ADMIN)                                                   |
+| GET / POST     | `/api/v1/mock-bot/presets`                         | Список и создание пресетов inline-клавиатур (ADMIN, owner-scope)                |
+| PATCH / DELETE | `/api/v1/mock-bot/presets/{id}`                    | Правка/удаление своего пресета; чужой id → `404` (ADMIN)                        |
+
+### Telegram
+
+| Метод                | Путь                            | Описание                                                                              |
+| -------------------- | ------------------------------- | ------------------------------------------------------------------------------------- |
+| GET / POST           | `/api/v1/telegram/bots`         | Список своих ботов (токены маскированы) и создание бота (ADMIN)                       |
+| GET / PATCH / DELETE | `/api/v1/telegram/bots/{id}`    | Чтение, правка (`isActive`, токен, `settings`), удаление с unregister вебхука (ADMIN) |
+| POST                 | `/api/v1/telegram/launch`       | Одноразовый deep-link `https://t.me/<bot>?start=<token>` для привязки чата            |
+| POST                 | `/api/telegram/webhook/{botId}` | Приём обновлений от Telegram; без версии (`VERSION_NEUTRAL`), секрет в заголовке      |
+
+### Такси (ADMIN)
+
+| Метод                       | Путь                                                | Описание                                                               |
+| --------------------------- | --------------------------------------------------- | ---------------------------------------------------------------------- |
+| GET / POST                  | `/api/v1/taxi/cities`                               | Города маршрута с `distanceKm`; имя unique (`409`)                     |
+| PATCH / DELETE              | `/api/v1/taxi/cities/{id}`                          | Правка/удаление города (город с подтверждёнными заказами не удаляется) |
+| GET / POST / PATCH / DELETE | `/api/v1/taxi/services[/{id}]`                      | Доп. услуги с `surcharge` и флагом `isCarFeature`                      |
+| GET / POST / PATCH / DELETE | `/api/v1/taxi/departure-slots[/{id}]`               | Слоты выезда `HH:MM`                                                   |
+| GET / POST / PATCH / DELETE | `/api/v1/taxi/passenger-options[/{id}]`             | Варианты количества пассажиров                                         |
+| GET / POST / PATCH / DELETE | `/api/v1/taxi/drivers[/{id}]`                       | Водители; удаление каскадно сносит машины                              |
+| GET / POST / PATCH / DELETE | `/api/v1/taxi/drivers/{driverId}/cars[/{carId}]`    | Машины водителя: `plate`, `seats`, `features`                          |
+| GET                         | `/api/v1/taxi/price-matrix`                         | Вся матрица цен с названиями городов                                   |
+| PUT                         | `/api/v1/taxi/price-matrix/{fromCityId}/{toCityId}` | Upsert цены пары (строка нормализуется → пара симметрична)             |
+| POST                        | `/api/v1/taxi/price-matrix/auto-calc`               | Авторасчёт всех пар от цены между крайними городами: `{ price }`       |
+| GET                         | `/api/v1/taxi/orders?status=`                       | Заказы (по умолчанию `NEW` + `CONFIRMED`, `DRAFT` не отдаются)         |
+| PATCH                       | `/api/v1/taxi/orders/{id}`                          | Смена статуса; `COMPLETED`/`CANCELLED` освобождают машину              |
+
+### Служебные
+
+| Метод | Путь                  | Описание                                                 |
+| ----- | --------------------- | -------------------------------------------------------- |
+| GET   | `/api/v1/time`        | Текущее время сервера (JSON)                             |
+| GET   | `/api/v1/time/stream` | SSE-поток с обновлением времени каждую секунду           |
+| GET   | `/api/v1/health`      | Проверка состояния системы (БД, память, CPU, статистика) |
+| GET   | `/swagger`            | Swagger UI (без глобального префикса `/api`)             |
+
+Эндпоинты времени и здоровья публичные; `auth/me`, `api-keys/*`, `chat/*`,
+`mock-bot/*`, `telegram/*` защищены `ApiKeyGuard`, а `admin/users/*`,
+`mock-bot/presets/*`, `telegram/bots/*` и весь `taxi/*` дополнительно
+`AdminGuard` (роль `ADMIN`, иначе `403`). На защищённых эндпоинтах ключ
+передаётся заголовком `x-api-key` или параметром `?apiKey=` (для клиентов вроде
+`EventSource`, которые не могут задать заголовок); заголовок имеет приоритет. У
+публичных `/time`, `/time/stream` и `/health` параметра `apiKey` в контракте нет
+вовсе. Секрет ключа показывается только в ответе создания — в остальных чтениях
+он маскируется (`sk-3f9c1…`); так же маскируется `botToken` Telegram-бота
+(`first6…last4`), а `webhookSecret` не отдаётся никогда.
+
+Отдельные семантические детали контракта:
+
+- **Нажатие кнопки не эхоится** — `POST /chat/button-callbacks` пишет
+  `Message(kind=BUTTON)`, но `GET /chat/messages` и `GET /chat/stream`
+  пользователю его не отдают; видит нажатие только поток консоли `/mock-bot`.
+- **Ответ плагина приходит по SSE, а не в HTTP-ответе** — нажатие всегда `201`;
+  отказ плагина или подтверждение прилетают обычным `BOT`-сообщением.
+- **Гейт транспорта** — если цель пользователя выключена (`bot.isActive = false`),
+  `POST /chat/messages` и `POST /chat/button-callbacks` дают `409 Conflict`,
+  ничего не записывая.
+- **Правка вместо нового сообщения** — события с `edited: true` и `messageId`
+  означают, что последний `BOT`-пузырь переписан (визард такси), а не добавлен.
+- **Снимки доставки** — `channel`, `botName`, `operatorEmail`, `replyTo` и
+  производный `deliveredTo` приходят на каждом сообщении чата.
 
 ### Примеры запросов
 
@@ -467,6 +635,56 @@ curl -H "x-api-key: $ADMIN_API_KEY" http://localhost:3000/api/v1/admin/users
 curl -X PATCH http://localhost:3000/api/v1/admin/users/<id> \
   -H "x-api-key: $ADMIN_API_KEY" -H "content-type: application/json" \
   -d '{ "isActive": false }'
+```
+
+**Чат с ботом и нажатие кнопки (ключ USER):**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/chat/messages \
+  -H "x-api-key: sk-user..." -H "content-type: application/json" \
+  -d '{ "content": "ping" }'          # ответ бота — по SSE /chat/stream
+
+curl -X POST http://localhost:3000/api/v1/chat/button-callbacks \
+  -H "x-api-key: sk-user..." -H "content-type: application/json" \
+  -d '{ "callbackData": "settings:language:ru" }'
+
+curl -N "http://localhost:3000/api/v1/chat/stream?apiKey=sk-user..."
+```
+
+**Ответ оператора с цитатой и кнопками (ключ ADMIN):**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/mock-bot/conversations/<userId>/messages \
+  -H "x-api-key: $ADMIN_API_KEY" -H "content-type: application/json" \
+  -d '{ "content": "Уточните, пожалуйста",
+        "replyToMessageId": "<messageId>",
+        "buttons": [{ "title": "Да", "callbackData": "taxi:confirm" }] }'
+```
+
+**Telegram: завести бота, назначить целью, получить deep-link:**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/telegram/bots \
+  -H "x-api-key: $ADMIN_API_KEY" -H "content-type: application/json" \
+  -d '{ "name": "Support", "botToken": "123456:ABC-DEF", "botUsername": "support_bot" }'
+
+curl -X PUT http://localhost:3000/api/v1/admin/users/<userId>/telegram-target \
+  -H "x-api-key: $ADMIN_API_KEY" -H "content-type: application/json" \
+  -d '{ "telegramBotId": "<botId>" }'
+
+curl -X POST http://localhost:3000/api/v1/telegram/launch -H "x-api-key: sk-user..."
+# → { "url": "https://t.me/support_bot?start=<token>", "token": "<token>" }
+```
+
+**Такси: авторасчёт матрицы и список заказов (ключ ADMIN):**
+
+```bash
+curl -X POST http://localhost:3000/api/v1/taxi/price-matrix/auto-calc \
+  -H "x-api-key: $ADMIN_API_KEY" -H "content-type: application/json" \
+  -d '{ "price": 4900 }'
+
+curl -H "x-api-key: $ADMIN_API_KEY" \
+  "http://localhost:3000/api/v1/taxi/orders?status=NEW"
 ```
 
 **Health check:**
@@ -531,6 +749,29 @@ curl http://localhost:3000/api/v1/health
 - Login: `minioadmin` / `minioadmin123`
 
 **Том данных:** `<repo-dir>_kaufman_bot_minio_volume` (монтируется в `/data`)
+
+### Модели данных
+
+Схема в `backend/prisma/schema.prisma` — 15 моделей:
+
+| Модель                                                                                                               | Что хранит                                                                                                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `User`                                                                                                               | аккаунт: `email`, `password` (scrypt), `role`, `isActive`, `timezone`, `language`, `telegramBotId` + `telegramChatId` (цель и привязка чата)                                           |
+| `ApiKey`                                                                                                             | ключ доступа аккаунта: `key`, `name`, `isActive`, `expiresAt`; каскад по пользователю                                                                                                  |
+| `Conversation`                                                                                                       | один диалог на пользователя (`userId` unique)                                                                                                                                          |
+| `Message`                                                                                                            | строка диалога: `senderRole` (`USER`/`BOT`), `kind` (`TEXT`/`BUTTON`), `content` + снимки `buttons`, `channel`, `botName`, `operatorEmail`, `replyToId`, `telegramMessageId`, `readAt` |
+| `BotPluginTask`                                                                                                      | outbox-строка диспатча плагину: `messageId` unique, статус `PENDING`/`PROCESSING`/`DONE`                                                                                               |
+| `ButtonPreset`                                                                                                       | именованный набор inline-кнопок владельца (owner-scope CRUD)                                                                                                                           |
+| `TelegramBot`                                                                                                        | реальный бот оператора: `botToken` (маскируется в DTO), `webhookSecret` (не отдаётся), `isActive`, `settings` (Json)                                                                   |
+| `TelegramBindingToken`                                                                                               | одноразовый токен deep-link, по которому `/start` привязывает `chatId`                                                                                                                 |
+| `TaxiCity`, `TaxiExtraService`, `TaxiCityPrice`, `TaxiDepartureSlot`, `TaxiPassengerOption`, `TaxiDriver`, `TaxiCar` | справочники такси: города с километражом, услуги с наценками (часть — `isCarFeature`), нормализованные цены пар, слоты, пассажиры, водители и машины                                   |
+| `TaxiOrder`                                                                                                          | заказ **и** строка-автомат визарда: `status` (`DRAFT`/`NEW`/`CONFIRMED`/`COMPLETED`/`CANCELLED`), `draftStep`, снимки маршрута, услуг, машины и цен                                    |
+
+Ключевая семантика снимков: `Message.buttons`, `Message.channel` и снимки
+`TaxiOrder` копируются в строку в момент записи, поэтому последующие правки
+пресетов, справочников и словарей не переписывают уже отправленные ответы и
+подтверждённые заказы. `carId` заказа держит машину занятой, пока статус
+`NEW`/`CONFIRMED`; `COMPLETED`/`CANCELLED` освобождают её автоматически.
 
 ### Prisma ORM
 
@@ -636,7 +877,10 @@ code --install-extension prisma.prisma
 - `.mcp.json` (корень проекта) — для Qoder, Claude Code и Cursor; при первом открытии проекта Qoder запросит подтверждение проектных MCP-серверов
 - `.vscode/settings.json` (блок `mcp`) — для VS Code
 
-Серверы `browser-use` и `genui` встроены в IDE (уровень пользователя) и в конфигурации проекта не нуждаются.
+В `.mcp.json` описаны шесть серверов (`postgres`, `minio-storage`, `github`,
+`context7`, `sequential-thinking`, `playwright`). Серверы `browser-use` и `genui`
+встроены в IDE (уровень пользователя) и в конфигурации проекта не нуждаются —
+они помечены ниже.
 
 ### Доступные MCP-серверы
 
@@ -688,7 +932,7 @@ AI выполнит: SELECT * FROM users LIMIT 10;
 - Скриншоты
 - E2E-тестирование
 
-#### 4. **browser-use** — Управление браузером
+#### 4. **browser-use** — Управление браузером _(встроен в IDE, не в `.mcp.json`)_
 
 Высокоуровневые операции с браузером.
 
@@ -708,7 +952,7 @@ AI выполнит: SELECT * FROM users LIMIT 10;
 - Получение примеров кода
 - Resolve library IDs
 
-#### 6. **genui** — Генерация UI
+#### 6. **genui** — Генерация UI _(встроен в IDE, не в `.mcp.json`)_
 
 Создание UI-компонентов и виджетов.
 
@@ -730,6 +974,12 @@ AI выполнит: SELECT * FROM users LIMIT 10;
 #### 8. **github** — GitHub API
 
 Официальный GitHub MCP Server (`ghcr.io/github/github-mcp-server`, запускается в Docker) для работы с репозиторием из AI-ассистента.
+
+В `.mcp.json` сервер задан не образом напрямую, а через обёртку
+`scripts/github-mcp-server.sh`: она резолвит токен и поднимает контейнер с
+`stdio --toolsets=default,actions,notifications` (обёртка вынесена в файл, потому
+что аргументы MCP-сервера не должны содержать shell-метасимволы). Нужен
+запущенный Docker.
 
 **Возможности:**
 
@@ -781,46 +1031,56 @@ MCP-серверы автоматически доступны AI-ассисте
 
 ### Корневые скрипты
 
-| Команда                           | Описание                                  |
-| --------------------------------- | ----------------------------------------- |
-| `npm run install:all`             | Установка зависимостей backend и frontend |
-| `npm run start:dev`               | Запуск dev-окружения                      |
-| `npm run stop:dev`                | Остановка dev-окружения                   |
-| `npm run start:prod`              | Запуск prod-окружения                     |
-| `npm run stop:prod`               | Остановка prod-окружения                  |
-| `npm run format`                  | Форматирование backend и frontend         |
-| `npm run generate`                | Генерация OpenAPI SDK + Prisma Client     |
-| `npm run prisma:migrate`          | Применение миграций                       |
-| `npm run prisma:create -- <name>` | Создание новой миграции                   |
-| `npm run prisma:reset`            | Сброс базы данных                         |
+| Команда                           | Описание                                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `npm run install:all`             | Установка зависимостей backend и frontend                                                                                   |
+| `npm run start:dev`               | Запуск dev-окружения (`./start-dev.sh`)                                                                                     |
+| `npm run stop:dev`                | Остановка dev-окружения                                                                                                     |
+| `npm run start:prod`              | Запуск prod-окружения (`./start-prod.sh`)                                                                                   |
+| `npm run stop:prod`               | Остановка prod-окружения                                                                                                    |
+| `npm run format`                  | Prettier в backend, затем во frontend (скрипта `format` там нет — упадёт; см. [Форматирование](#-форматирование-и-линтинг)) |
+| `npm run generate`                | Генерация OpenAPI SDK + Prisma Client                                                                                       |
+| `npm run prisma:migrate`          | Применение миграций (`prisma migrate deploy`)                                                                               |
+| `npm run prisma:create -- <name>` | Создание новой миграции (`prisma migrate dev --name`)                                                                       |
+| `npm run prisma:reset`            | Сброс базы данных                                                                                                           |
+| `npm run prepare`                 | Установка husky-хуков (`prepare` вызывается самим `npm install`)                                                            |
 
 ### Backend скрипты
 
 | Команда                       | Описание                                                                               |
 | ----------------------------- | -------------------------------------------------------------------------------------- |
-| `npm run build`               | Сборка backend                                                                         |
+| `npm run build`               | Сборка backend (`nest build`)                                                          |
 | `npm run start`               | Запуск backend                                                                         |
-| `npm run start:dev`           | Запуск backend в dev-режиме с watch                                                    |
+| `npm run start:dev`           | Запуск backend в dev-режиме с watch (`--env-file .env`)                                |
+| `npm run start:debug`         | То же с инспектором отладки                                                            |
 | `npm run start:prod`          | Запуск backend в prod-режиме (`NODE_ENV=production`, со статикой собранного фронтенда) |
-| `npm run lint`                | Запуск Oxlint                                                                          |
-| `npm run test`                | Запуск unit-тестов (Vitest)                                                            |
-| `npm run test:e2e`            | E2E-тесты против запущенного backend                                                   |
+| `npm run lint`                | Запуск Oxlint (`oxlint src/ test/`)                                                    |
+| `npm run test`                | Unit-тесты (Vitest)                                                                    |
+| `npm run test:watch`          | Unit-тесты в watch-режиме                                                              |
+| `npm run test:cov`            | Покрытие кода                                                                          |
+| `npm run test:e2e`            | E2E-тесты против запущенного backend (отдельный `vitest.config.e2e.ts`)                |
 | `npm run generate`            | `openapi-ts` + `prisma generate`                                                       |
 | `npm run generate:openapi-ts` | Генерация SDK для e2e из `swagger.json`                                                |
 | `npm run generate:prisma`     | Только генерация Prisma Client                                                         |
+| `npm run prisma:migrate:dev`  | `prisma migrate dev` (создание/применение dev-миграций)                                |
+| `npm run prisma:status`       | Статус миграций                                                                        |
+| `npm run prisma:studio`       | Prisma Studio (только из `backend/`)                                                   |
 | `npm run format`              | Форматирование Prettier                                                                |
 
 ### Frontend скрипты
 
-| Команда                    | Описание                                      |
-| -------------------------- | --------------------------------------------- |
-| `npm run start`            | Запуск Angular dev-server                     |
-| `npm run build`            | Сборка frontend                               |
-| `npm run watch`            | Сборка в watch-режиме                         |
-| `npm run lint`             | Angular ESLint (ng lint)                      |
-| `npm run test`             | Unit-тесты (Jest + jest-preset-angular)       |
-| `npm run test:e2e`         | E2E-тесты Playwright против запущенного стека |
-| `npm run test:e2e:install` | Скачивание браузера Chromium для Playwright   |
+| Команда                         | Описание                                                           |
+| ------------------------------- | ------------------------------------------------------------------ |
+| `npm run start`                 | Запуск Angular dev-server (`ng serve`)                             |
+| `npm run build`                 | Сборка frontend (в `../backend/client`)                            |
+| `npm run watch`                 | Сборка в watch-режиме                                              |
+| `npm run lint`                  | Angular ESLint (`ng lint`)                                         |
+| `npm run test`                  | Unit-тесты (Jest + `@angular-builders/jest`)                       |
+| `npm run test:e2e`              | E2E Playwright против запущенного стека (по дефолту :3000)         |
+| `npm run test:e2e:prod`         | E2E против прод-стека (backend на :3000)                           |
+| `npm run test:e2e:dev`          | E2E против dev-стека (Angular на :4200 + backend :3000)            |
+| `npm run test:e2e:install`      | Скачивание браузера Chromium для Playwright                        |
+| `npm run serve:ssr:kaufamn-bot` | Запуск Angular SSR-сервера (в этом проекте не используется в prod) |
 
 ---
 
@@ -834,6 +1094,9 @@ npm run test          # Unit-тесты
 npm run test:e2e      # E2E-тесты
 npm run test:cov      # Покрытие кода
 ```
+
+Масштаб на момент написания: 24 юнит-файла рядом с сервисами/контроллерами
+(~345 тестов) и 15 e2e-файлов (~161 тест).
 
 **E2E-тесты не поднимают приложение.** Они работают с реально запущенным
 backend (по умолчанию `http://localhost:3000`) через типизированный SDK,
@@ -863,6 +1126,19 @@ npm run test:e2e                  # tests hit the running backend
   teardown; `test/utils/api-result.ts` — чтение `message`/`status` ответов
 - `test/generated/client` — сгенерированный SDK; не форматируется Prettier-ом
   (см. `backend/.prettierignore`) и обновляется командой `generate:openapi-ts`
+- **Файлы идут строго последовательно** (`fileParallelism: false` в
+  `vitest.config.e2e.ts`): все спеки делят один живой бэкенд и общую dev-БД, а
+  домены пересекаются — например, авторасчёт цен в `taxi-admin` переписывает
+  пары всех городов, включая города e2e-визарда
+- E2E-набор покрывает аккаунты и ключи (`auth`, `api-keys`, `admin-users`),
+  инфраструктуру (`time`, `health` внутри `integration`), чат и консоль (`chat`,
+  `mock-bot`, `button-presets`, `keyboard-buttons`), плагины (`plugins`,
+  `settings-plugin`), Telegram (`telegram-bots`, `telegram-binding`) и такси
+  (`taxi-admin`, `taxi-wizard`)
+- Сидового администратора тесты не трогают: операторский CRUD идёт через
+  test-spawned ADMIN (`POST /auth/register` +
+  `PATCH /admin/users/:id { role: 'ADMIN' }`) — правила в
+  [`.agents/skills/e2e-fixture-hygiene/SKILL.md`](.agents/skills/e2e-fixture-hygiene/SKILL.md)
 
 ### Frontend (Jest + Playwright)
 
@@ -874,6 +1150,9 @@ npm run test:e2e          # E2E-тесты (Playwright, по умолчанию 
 npm run test:e2e:prod     # E2E против прод-стека (backend на :3000)
 npm run test:e2e:dev      # E2E против dev-стека (Angular на :4200 + backend на :3000)
 ```
+
+**Масштаб на момент написания:** 16 Jest-наборов (~187 тестов) и один
+Playwright-файл `e2e/dashboard.spec.ts` с четырьмя сценариями.
 
 **E2E-набор ничего не запускает.** Тесты открывают реальный Chromium и работают
 с живым стеком. Поддерживаются два режима:
@@ -900,6 +1179,13 @@ cd frontend && npm run test:e2e:dev
 Проверяется контракт UI и API: отдача собранного фронтенда, `GET /api/v1/health`
 (карточки статуса и статистики), `EventSource` на `/api/v1/time/stream`, кнопка
 «Обновить по REST» (`GET /api/v1/time`).
+
+Чат, консоль, реестр Telegram-ботов и раздел `/taxi` в Playwright не входят — их
+держат Jest-спеки компонентов (`chat`, `mock-bot`, `telegram-bots-admin`,
+`taxi-admin/*`, `session-restore`), а сквозные сценарии живут в backend-e2e. В
+компонентных тестах в частности закреплены бейджи канала доставки (отправка и
+фактическая доставка), подпись оператора почтой, рендер inline-клавиатуры и
+правка пузыря на SSE-событии `edited` без дублирования сообщения.
 
 ### JUnit-отчёты
 
@@ -948,6 +1234,11 @@ JUnit-отчёты публикуются шагом `dorny/test-reporter` (`rep
 6. `npm run stop:prod` — всегда (`if: always()`), даже если тесты упали;
 7. финальный шаг красит джоб, если любая из e2e-подводок провалилась.
 
+Отдельный шаг `Dump stack diagnostics on failure` (`if: failure()`) печатает
+`pm2 list`, хвост PM2-логов, `docker compose ps` и `logs`, слушающие порты
+3000/5432 и имена переменных из `backend/.env` (значения не выводятся): старт
+падает задолго до тестов, и без этого дампа разбирал бы причину повторный прогон.
+
 Прогоны не параллелятся (`concurrency.group: e2e-prod`), потому что занимают
 порты 3000/5432/29000 на хосте раннера.
 
@@ -957,36 +1248,50 @@ JUnit-отчёты публикуются шагом `dorny/test-reporter` (`rep
 
 ### Prettier
 
-Проект использует Prettier для форматирования. Конфигурации:
-
-- `backend/.prettierrc`
-- `frontend/.prettierrc` (если есть)
-
-**Форматирование:**
+- **Backend** — конфиг `backend/.prettierrc` (`singleQuote: true`,
+  `trailingComma: "all"`) и `backend/.prettierignore`; скрипт `format`
+  проходится по `src/` и `test/`.
+- **Frontend** — собственного конфига и скрипта `format` нет, prettier не входит в
+  зависимости проекта: файлы правятся с дефолтными настройками напрямую.
 
 ```bash
-npm run format
+cd backend && npm run format
+cd frontend && npx prettier --write "src/**/*.ts" "src/**/*.html" "src/**/*.css"
 ```
 
-### Oxlint
+> Корневой `npm run format` вызывает `npm run format --prefix backend` и затем
+> `--prefix frontend` — на фронтенде это падает с `Missing script: "format"`.
+> Используйте команды выше.
 
-Backend использует Oxlint — быстрый линтер на Rust.
+### Oxlint и angular-eslint
+
+Линтеры в двух проектах разные, и оба запускаются в CI на каждый push:
 
 ```bash
-cd backend
-npm run lint
+cd backend && npm run lint    # oxlint src/ test/, правила в backend/oxlint.json
+cd frontend && npm run lint   # ng lint, конфигурация в frontend/eslint.config.mjs
 ```
 
 ### Husky pre-commit hook
 
-При коммите автоматически запускается форматирование для изменённых файлов backend и frontend.
+`.husky/pre-commit` форматирует изменённые файлы `backend/` и `frontend/`. Он
+устанавливается скриптом `prepare: husky` из корневого `package.json`, то есть
+только после `npm install` **в корне репозитория**; если корневая установка не
+выполнялась, `core.hooksPath` не указывает на `.husky` и хук не запускается.
+
+Хук после форматирования делает `git add backend/` и `git add frontend/` — он
+добавляет в коммит все изменения этих директорий, а не только изначально
+проиндексированные файлы. При разбивке изменений на маленькие логичные коммиты
+это надо учитывать.
 
 ---
 
 ## 🔐 Безопасность
 
 - **Не коммитьте** файл `backend/.env` (содержит секреты)
-- Измените `ADMIN_PASSWORD` и `ADMIN_API_KEY` в продакшене
+- Измените `ADMIN_PASSWORD` и `ADMIN_API_KEY` в продакшене; в `.env.example`
+  стоят заглушки `change-me` (они же для `USER1_*`/`USER2_*`), и `SeedService`
+  заводит аккаунты именно по ним
 - Защищённые эндпоинты требуют действующий API-ключ (`ApiKeyGuard`): ключ
   проверяется по заголовку `x-api-key`, затем по `?apiKey=`; отключённый или
   просроченный ключ, а также неактивный пользователь дают `401`
@@ -994,7 +1299,23 @@ npm run lint
 - `admin/users/*` доступны только роли `ADMIN` (`AdminGuard`, иначе `403`);
   удалить собственный аккаунт нельзя, а ключи другого владельца редактируются
   только им самим (`403`)
-- Используйте HTTPS в продакшене
+- Разделы консоли, пресетов, Telegram-ботов и такси (`mock-bot`,
+  `button-presets`, `telegram/bots`, `taxi/*`) закрыты парой
+  `ApiKeyGuard + AdminGuard`
+- Токен Telegram-бота — write-only поле: в БД он хранится как есть, но в DTO
+  отдаётся замаскированным (`первые 6 … последние 4`), а `webhookSecret` не
+  возвращается наружу никогда
+- Единственный публичный эндпоинт — `POST /api/telegram/webhook/:botId` (он же
+  вне версионирования). Telegram присылает в `X-Telegram-Bot-Api-Secret-Token`
+  секрет бота; несовпадение или отсутствие заголовка дают `403`, апдейт не
+  обрабатывается
+- Гейт транспорта: если пользователь привязан к выключенному боту, отправка
+  сообщения даёт `409` до записи в БД — вместо тихо недоставленной реплики
+- Чужие ресурсы не различаются по статусу: отсутствующий и чужой `id` дают
+  одинаковый `404`, чтобы не раскрывать существование записи
+- Используйте HTTPS в продакшене (webhook-URL строится из
+  `TELEGRAM_WEBHOOK_BASE_URL`, поэтому для реального бота там должен быть
+  публичный HTTPS-адрес)
 - Регулярно обновляйте зависимости (`npm audit`)
 
 ---
@@ -1041,6 +1362,36 @@ rm -rf ~/.npm/_npx/*
 **Причина:** `NODE_ENV=production` установлен явно или через `.env`
 
 **Решение:** Убедитесь, что `NODE_ENV` не установлен в dev-окружении. В `start:dev` скрипте `NODE_ENV` не задаётся — фронтенд живёт на порту 4200.
+
+### Сообщения из Telegram не приходят, при этом ответы в Telegram уходят
+
+**Причина:** `TELEGRAM_WEBHOOK_BASE_URL` пуст или не задан. Тогда регистрация
+вебхука просто пропускается: при старте бэкенда в лог падает единственный warn
+`TELEGRAM_WEBHOOK_BASE_URL is not set — webhook registration skipped`, а все
+последующие `syncById`/`unregisterByToken` молча возвращаются. Исходящие при
+этом работают — отправитель использует только `botToken`.
+
+**Решение:** укажите в `backend/.env` публичный HTTPS-адрес бэкенда (в dev — URL
+туннеля) и перезапустите приложение либо нажмите «Запустить бота» в
+`/telegram-bots`, чтобы вебхук зарегистрировался сразу.
+
+### `409 Telegram bot is disabled — switch the bot on or change your target`
+
+**Причина:** сработал гейт транспорта: пользователь привязан к боту с
+`isActive = false`, поэтому сообщение не пишется в историю и никуда не
+доставляется.
+
+**Решение:** включите бота в `/telegram-bots` (нужна роль `ADMIN`) или
+переназначьте цель пользователя: `PUT /api/v1/admin/users/:id/telegram-target`.
+
+### SSE-события доходят не во всех запросах после `start:prod`
+
+**Причина:** `ChatEventsService` — in-memory RxJS `Subject`, без внешнего
+брокера. В режиме PM2 `cluster` с `instances > 1` подписчик и писатель могут
+оказаться в разных процессах.
+
+**Решение:** держите `instances: 1` в `ecosystem-prod.config.cjs`. Вынос потока
+событий за пределы процесса — [BACKLOG](BACKLOG.md), пункты #1–#2.
 
 ---
 
