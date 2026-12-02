@@ -112,8 +112,6 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run bash suite
         run: bash tests/ops-scripts/run-tests.sh
-      - name: Mutation check (тесты не вакуумные)
-        run: bash tests/ops-scripts/mutation-check.sh
 
   # Bash-логика e2e-prod.yml: тот же класс, что и в openspec-контуре, но проверяется
   # ещё и совпадение харнесса с окружением раннера (working-directory, флаги bash).
@@ -127,5 +125,3 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run bash suite
         run: bash tests/e2e-prod/run-tests.sh
-      - name: Mutation check (тесты не вакуумные)
-        run: bash tests/e2e-prod/mutation-check.sh

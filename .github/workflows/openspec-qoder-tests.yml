@@ -2,20 +2,11 @@ name: Workflow Tests (openspec-qoder)
 
 # Страховка для .github/workflows/openspec-qoder.yml: bash-логика шагов исполняется локально
 # против двойников gh/npm (без сети, без агента и без расхода Qoder-кредитов),
-# плюс статические проверки флагов gh, ссылок steps./needs./inputs. и мутационная самопроверка.
-# Запускается на PR, затрагивающих воркфлоу или тестовый контур, и на push в main.
+# плюс статические проверки флагов gh и ссылок steps./needs./inputs.
+# В CI по умолчанию не запускается: контур решено гонять только локально; в Actions остаётся
+# ручной запуск через workflow_dispatch. Мутационная самопроверка — только локально
+# (bash tests/openspec-qoder/mutation-check.sh), когда редактируются CI-скрипты.
 on:
-  pull_request:
-    paths:
-      - .github/workflows/openspec-qoder.yml
-      - .github/workflows/openspec-qoder-tests.yml
-      - tests/openspec-qoder/**
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/openspec-qoder.yml
-      - .github/workflows/openspec-qoder-tests.yml
-      - tests/openspec-qoder/**
   workflow_dispatch:
 
 concurrency:
@@ -46,9 +37,6 @@ jobs:
 
       - name: Run bash suite
         run: bash tests/openspec-qoder/run-tests.sh
-
-      - name: Mutation check (тесты не вакуумные)
-        run: bash tests/openspec-qoder/mutation-check.sh
 
       - name: actionlint
         run: |

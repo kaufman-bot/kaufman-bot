@@ -14,7 +14,8 @@ name: OpenSpec Qoder Automation
 # в $HOME/.qoder перед запуском агента.
 # Полный цикл и настройка: docs/openspec-github-actions.md
 # Bash-логика шагов покрыта локальным контуром: tests/openspec-qoder/run-tests.sh
-# (двойники gh/npm, без сети и без вызова агента); CI: openspec-qoder-tests.yml
+# (двойники gh/npm, без сети и без вызова агента); в Actions — только ручной запуск
+# openspec-qoder-tests.yml через workflow_dispatch
 on:
   issues:
     types: [labeled]
@@ -667,7 +668,7 @@ jobs:
           # merge-коммита, а GitHub по этому маркеру не создаёт ни run на push в main, ни
           # pull_request: closed — то есть архив чанжа молча теряется (PR #5, merge 8cf21a0).
           # Лишних прогонов это не добавляет: ci.yml слушает только push в main, а
-          # openspec-qoder-tests.yml — изменения воркфлоу и tests/openspec-qoder.
+          # openspec-qoder-tests.yml в CI не запускается вовсе (только workflow_dispatch).
           ctype="$CTYPE"; [ -n "$ctype" ] || ctype="$COMMIT_TYPE_FALLBACK"
           git commit -m "$ctype(openspec): $ROUTE #$ISSUE"
           git push origin "HEAD:$HEAD"

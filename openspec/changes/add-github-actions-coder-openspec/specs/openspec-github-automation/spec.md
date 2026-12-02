@@ -277,5 +277,8 @@ stream-json-лога `output_file` SHALL публиковаться коммен
 
 #### Scenario: Регрессия ловится до мержа
 
-- **WHEN** PR меняет `.github/workflows/openspec-qoder.yml` или `tests/openspec-qoder/`
-- **THEN** отдельный workflow запускает суиту, мутационную проверку и `actionlint` с правами только на чтение, не вызывая Qoder-агента
+- **WHEN** правится `.github/workflows/openspec-qoder.yml` или `tests/openspec-qoder/`
+- **THEN** ни один CI-воркфлоу не запускается автоматически; перед мержем контур гоняют
+  локально (`run-tests.sh`, `mutation-check.sh`, `actionlint`), а `openspec-qoder-tests.yml`
+  остаётся только как ручной `workflow_dispatch` без мутационной проверки, с правами только
+  на чтение и без вызова Qoder-агента

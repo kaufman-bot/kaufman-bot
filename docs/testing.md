@@ -220,13 +220,15 @@ npm run test:watch
   2. Линты, сборки, unit-тесты (backend Vitest + frontend Jest).
   3. Публикация JUnit через `dorny/test-reporter` из
      `backend/test-results/junit.xml` и `frontend/test-results/junit.xml`.
-  4. Job `ops-scripts`: `tests/ops-scripts/run-tests.sh` + `mutation-check.sh`
+  4. Job `ops-scripts`: `tests/ops-scripts/run-tests.sh`
      (start/stop-скрипты, `scripts/docker-health.sh`, `.husky/pre-commit` на двойниках
      `docker`/`npm`/`npx` и песочном git-репозитории).
-  5. Job `e2e-prod-workflow`: `tests/e2e-prod/run-tests.sh` + `mutation-check.sh` —
+  5. Job `e2e-prod-workflow`: `tests/e2e-prod/run-tests.sh` —
      bash-логика `e2e-prod.yml` (накладывание `frontend/` из другого ref, ожидание
      backend, шаг диагностики) на двойниках `curl`/`sleep`/`ss`/`npm`/`npx`/`docker`
      и локальном git-remote.
+     Мутационные проверки (`mutation-check.sh`) в CI не гоняются вообще — только локально,
+     когда редактируются CI-скрипты.
 - **`e2e-prod.yml`** — manual dispatch:
   1. `npm run install:all` + `start:prod`.
   2. Backend e2e (`npm run test:e2e` из `backend/`).
@@ -243,12 +245,14 @@ git archive` из-за gitlink-проблемы сабмодуля — см.
 shell превращает имя ветки в код
 ([`pitfalls.md#actions-inline-context-shell`](pitfalls.md#actions-inline-context-shell)).
 
-- **`openspec-qoder-tests.yml`** — PR (с paths-фильтром) и push в `main`, плюс manual dispatch:
-  bash-контур `.github/workflows/openspec-qoder.yml` (`tests/openspec-qoder/run-tests.sh`
-  против двойников `gh`/`npm`, статические `lint-gh-flags.sh`/`lint-refs.sh`,
-  `mutation-check.sh`) и `actionlint`. Единственный способ поймать битый `run:`-блок
-  до мержа: живые прогоны `openspec-qoder.yml` тратят Qoder-кредиты и идут только после
-  мержа. Подробности — [`openspec-github-actions.md#проверка-воркфлоу-локально-bash-контур`](openspec-github-actions.md#проверка-воркфлоу-локально-bash-контур).
+- **`openspec-qoder-tests.yml`** — только manual dispatch (по умолчанию в CI не запускается,
+  контур гоняется локально): bash-контур `.github/workflows/openspec-qoder.yml`
+  (`tests/openspec-qoder/run-tests.sh` против двойников `gh`/`npm`, статические
+  `lint-gh-flags.sh`/`lint-refs.sh`) и `actionlint`; мутационная проверка в CI не входит —
+  она локальная (`bash tests/openspec-qoder/mutation-check.sh`). Локально это
+  единственный способ поймать битый `run:`-блок до мержа: живые прогоны `openspec-qoder.yml`
+  тратят Qoder-кредиты и идут только после мержа. Подробности —
+  [`openspec-github-actions.md#проверка-воркфлоу-локально-bash-контур`](openspec-github-actions.md#проверка-воркфлоу-локально-bash-контур).
 
 ### Харнесс bash-контуров (`tests/openspec-qoder/lib.sh`)
 
