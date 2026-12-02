@@ -104,9 +104,8 @@ jobs:
           ISSUE_USER: ${{ github.event.issue.user.login }}
           COMMENT_ASSOC: ${{ github.event.comment.author_association }}
           COMMENT_USER: ${{ github.event.comment.user.login }}
-          PR_ASSOC: ${{ github.event.pull_request.author_association }}
-          PR_USER: ${{ github.event.pull_request.user.login }}
           PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_MERGED_BY: ${{ github.event.pull_request.merged_by.login }}
           PR_BODY: ${{ github.event.pull_request.body }}
           LABEL: ${{ github.event.label.name }}
           COMMENT_BODY: ${{ github.event.comment.body }}
@@ -170,15 +169,19 @@ jobs:
               fi
               ;;
             pull_request)
-              if [ "$PR_MERGED" = 'true' ] && is_owner_or_admin "$PR_ASSOC" "$PR_USER"; then
-                if printf '%s' "$PR_BODY" | grep -qE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+"; then
-                  route='archive'
-                  reason='owner merged a change-linked PR'
-                else
-                  reason='merged PR has no OpenSpec-Change marker'
-                fi
+              # Гейт смотрит на то, кто СМЁРЖИЛ (merged_by), а не на автора PR:
+              # в штатном потоке PR создаёт github-actions[bot] (GITHUB_TOKEN), у него
+              # permission=none, и проверка автора отбила бы архив на смёрженном
+              # хозяином PR (живой случай: PR #7, route='<none>', assoc=CONTRIBUTOR).
+              if [ "$PR_MERGED" != 'true' ]; then
+                reason='PR closed without merge'
+              elif [ -z "$PR_MERGED_BY" ] || ! is_owner_or_admin '' "$PR_MERGED_BY"; then
+                reason="PR not merged by owner (merged_by='$PR_MERGED_BY')"
+              elif ! printf '%s' "$PR_BODY" | grep -qE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+"; then
+                reason='merged PR has no OpenSpec-Change marker'
               else
-                reason='PR not merged by owner or lacks change marker (merged='"$PR_MERGED"', assoc='"$PR_ASSOC"')'
+                route='archive'
+                reason="owner merged a change-linked PR (merged_by=$PR_MERGED_BY)"
               fi
               ;;
             workflow_dispatch)

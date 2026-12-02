@@ -29,7 +29,7 @@
 
 ### D1. Один workflow `openspec-qoder.yml` с четырьмя job-ветками
 
-Разделяем по `github.event_name`: `propose` (issues.labeled), `command` (issue_comment.created — маршрутизирует `update`/`apply` по префиксу `/qoder …`), `archive` (pull_request.closed с `merged == true`), плюс общий `preflight`-гейт (хозяин: `OWNER` или роль `admin` на репозиторий через API + секрет + App). Альтернатива — несколько файлов: отвергнута, т.к. дублирует owner-gate и установку openspec/qoder.
+Разделяем по `github.event_name`: `propose` (issues.labeled), `command` (issue_comment.created — маршрутизирует `update`/`apply` по префиксу `/qoder …`), `archive` (pull_request.closed с `merged == true`), плюс общий `preflight`-гейт (хозяин: `OWNER` или роль `admin` на репозиторий через API + секрет + App). Для `archive` хозяин определяется по `merged_by` (кто смёржил), а не по автору PR: PR создаёт `github-actions[bot]` без прав, и проверка автора отбивала бы архив на каждом штатном мерже. Авто-мерж ботом (apply-джоба вливает PR PAT'ом) рассматривался и отклонён решением хозяина: мерж остаётся ручным с ревью перед вливанием; PAT-мерж нужен был бы ещё и потому, что события от `GITHUB_TOKEN` не создают новых прогонов воркфлоу и архив без PAT не сработал бы вовсе. Альтернатива — несколько файлов: отвергнута, т.к. дублирует owner-gate и установку openspec/qoder.
 
 Каждый job стартует с guard-условия, поэтому чужие события и не-командные комментарии не тратят раннер и кредиты (см. требование «Запуск только по действиям хозяина»).
 

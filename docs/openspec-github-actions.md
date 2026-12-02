@@ -237,10 +237,15 @@ env:
    `/qoder apply` → агент выполнит задачи чанжа (учитывая тело issue и все комментарии)
    и закоммитит код в PR. Здесь применяются проектные skills (`prisma-migrations-only`,
    `controller-dto-swagger`, `e2e-fixture-hygiene` и т.д.).
-5. **Вслейте PR в `main`** → воркфлоу поймёт `pull_request: closed` + `merged=true` и
-   запустит `Archive change on merge`: перенесёт `openspec/changes/<change>/` в
+5. **Вслейте PR в `main`** → воркфлоу поймёт `pull_request: closed` + `merged=true`, проверит,
+   что смёржил именно хозяин (`merged_by` через API — автор PR роли не играет: в штатном
+   потоке это `github-actions[bot]` без прав), и запустит `Archive change on merge`:
+   перенесёт `openspec/changes/<change>/` в
    `openspec/changes/archive/<date>-<change>/`, синхронизирует дельты в `openspec/specs/`
    и запушит коммит `chore(openspec): archive <change>` в `main`.
+   Авто-мерж ботом не предусмотрен (решение хозяина): шага мержа в воркфлоу нет, и не стоит
+   его добавлять с `GITHUB_TOKEN` — события от него не создают новых прогонов воркфлоу,
+   архив не сработал бы вовсе; PAT-мерж из джобы убрал бы ревью перед вливанием.
 
 ## Управление и диагностика
 

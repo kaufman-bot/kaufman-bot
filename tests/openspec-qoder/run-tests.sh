@@ -161,27 +161,41 @@ if group "preflight: маршрутизация и owner-gate"; then
   run_step preflight "Evaluate gate"
   assert_out "команда в комментарии на PR → пусто" route ''
 
+  # Гейт архива смотрит на merged_by, а не на автора PR: в штатном потоке PR
+  # создаёт github-actions[bot] (assoc=CONTRIBUTOR, permission=none), и проверка
+  # автора отбивала архив на живом мерже хозяином (PR #7).
+  # Роль merged_by берётся через API (author_association у merged_by нет),
+  # поэтому фиксация role.txt обязательна: выше в группе роль могла стать 404.
+  set_role admin
   wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=true \
-    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
+    github.event.pull_request.merged_by.login=EndyKaufman \
     "github.event.pull_request.body=Closes #3
 OpenSpec-Change: issue-3"
   run_step preflight "Evaluate gate"
-  assert_out "смёрженный PR с маркером → archive" route archive
+  assert_out "смёрженный хозяином PR с маркером → archive" route archive
 
   wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=true \
-    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
+    github.event.pull_request.merged_by.login=EndyKaufman \
     "github.event.pull_request.body=Closes #3 OpenSpec-Change:issue-3"
   run_step preflight "Evaluate gate"
   assert_out "маркер без пробела после двоеточия тоже архивирует" route archive
 
   wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=true \
-    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
+    github.event.pull_request.merged_by.login=guest \
+    "github.event.pull_request.body=OpenSpec-Change: issue-3"
+  set_role write
+  run_step preflight "Evaluate gate"
+  assert_out "смёржил не хозяин → пусто" route ''
+  assert_contains "в reason попал merged_by" "merged_by='guest'" "$(out reason)"
+
+  set_role admin
+  wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=true \
+    github.event.pull_request.merged_by.login=EndyKaufman \
     "github.event.pull_request.body=обычное описание без маркера"
   run_step preflight "Evaluate gate"
   assert_out "PR без маркера → пусто" route ''
 
   wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=false \
-    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
     "github.event.pull_request.body=OpenSpec-Change: issue-3"
   run_step preflight "Evaluate gate"
   assert_out "закрытый без мержа PR → пусто" route ''
