@@ -9,6 +9,9 @@ name: OpenSpec Qoder Automation
 #   - смёржил связанный PR в main              → чанж заархивирован в main ([skip ci])
 # Вопрос-ответ: если агенту не хватает данных, он публикует вопросы комментарием в issue;
 # хозяин отвечает тем же /qoder-командой — весь тред issue попадает агенту в контекст.
+# Каждый вызов: --yolo (headless без подтверждений), шаг прояснения команды объявлен
+# пройденным (иначе модель уходит в вопрос вместо артефактов), .qoder/commands копируется
+# в $HOME/.qoder перед запуском агента.
 # Полный цикл и настройка: docs/openspec-github-actions.md
 on:
   issues:
@@ -188,6 +191,15 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
+      - name: Provision Qoder commands (repo .qoder → HOME)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.qoder/commands" "$HOME/.qoder/skills"
+          cp -R .qoder/commands/. "$HOME/.qoder/commands/" 2>/dev/null || true
+          cp -R .qoder/skills/. "$HOME/.qoder/skills/" 2>/dev/null || true
+          ls "$HOME/.qoder/commands/opsx" >/dev/null
+          echo "✓ repo /opsx commands provisioned into \$HOME/.qoder"
+
       - name: Resolve change name from issue title
         id: meta
         env:
@@ -235,13 +247,19 @@ jobs:
           qodercli_version: ${{ env.QODERCLI_VERSION }}
           flags: '--model ${{ env.QODER_MODEL }} --yolo'
           prompt: |
-            /opsx:propose ${{ steps.meta.outputs.title }} (GitHub issue #${{ github.event.issue.number }})
+            /opsx:propose ${{ steps.meta.outputs.title }} (GitHub issue #${{ github.event.issue.number }}) — вводные уточнения уже даны ниже
             Имя чанжа (используй дословно): ${{ steps.meta.outputs.change }}
-            Создай артефакты чанжа сразу, без уточняющих вопросов — весь контекст приведён ниже.
-            Не выполняй git и gh pr команды; только создай и заполни openspec/changes/${{ steps.meta.outputs.change }}/.
+            Шаг «Understand the request and clarify material ambiguity» считается выполненным: запрос хозяина
+            и весь контекст даны блоком «КОНТЕКСТ ISSUE» ниже. Не задавай уточняющих вопросов и не жди ответа —
+            создай openspec/changes/${{ steps.meta.outputs.change }}/ и все артефакты (proposal.md, specs/**,
+            design.md, tasks.md) прямо в этом же ответе.
+            Не хватает деталей — это не повод спрашивать: прими разумные допущения и запиши их в раздел
+            «Допущения» файла proposal.md.
+            Не выполняй git и gh pr команды; только создай и заполни файлы чанжа.
             Все артефакты пиши на русском.
-            Если данных критически не хватает: ничего не создавай, а последним сообщением выведи
-            нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует их комментарием в issue.
+            Крайний случай: если создать артефакты объективно невозможно, ничего не меняй и последним
+            сообщением выведи нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует
+            их комментарием в issue.
 
             === КОНТЕКСТ ISSUE (тело + все комментарии) ===
             ${{ steps.ctx2.outputs.context }}
@@ -257,7 +275,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -d "openspec/changes/$CHANGE" ]; then
-            qtext="$(jq -r 'fromjson? // empty | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
+            qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
             [ -n "$qtext" ] || qtext='(агент не создал артефакты и не задал вопросов — проверь лог прогона)'
             # shellcheck disable=SC2016  # backticks в тексте комментария — literal, не экспансия
             qbody="$(printf '❓ **Агенту нужен ответ хозяина** (чанж `%s` не создан):\n\n%s\n\n---\nОтветьте комментарием `/qoder propose <ваши ответы>` — цикл продолжится с учётом ответов.\n' "$CHANGE" "$qtext")"
@@ -359,6 +377,16 @@ jobs:
         if: steps.ctx.outputs.found == 'true'
         run: npm i -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
 
+      - name: Provision Qoder commands (repo .qoder → HOME)
+        if: steps.ctx.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.qoder/commands" "$HOME/.qoder/skills"
+          cp -R .qoder/commands/. "$HOME/.qoder/commands/" 2>/dev/null || true
+          cp -R .qoder/skills/. "$HOME/.qoder/skills/" 2>/dev/null || true
+          ls "$HOME/.qoder/commands/opsx" >/dev/null
+          echo "✓ repo /opsx commands provisioned into \$HOME/.qoder"
+
       - name: Build issue context
         if: steps.ctx.outputs.found == 'true'
         id: cmt
@@ -390,10 +418,12 @@ jobs:
             Owner remark (this /qoder update comment): ${{ github.event.comment.body }}
             Full issue comment thread for context:
             ${{ steps.cmt.outputs.comments }}
-            Revise the planning artifacts (specs/design/tasks) per the remark, без уточняющих вопросов.
+            Revise the planning artifacts (specs/design/tasks) per the remark. Уточняющие вопросы не задавай:
+            замечание хозяина и весь тред issue даны ниже, шаг прояснения считается выполненным.
             Write artifacts in Russian. Do not run git or `gh pr` commands.
-            Если данных критически не хватает: ничего не меняй, последним сообщением выведи нумерованные
-            вопросы с вариантами ответов на русском — воркфлоу опубликует их в issue.
+            Не хватает деталей — прими разумное допущение и зафиксируй его в артефактах.
+            Крайний случай: если правка объективно невозможна, ничего не меняй и последним сообщением выведи
+            нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует их в issue.
 
       - name: Run Qoder agent (apply)
         id: agentApply
@@ -411,9 +441,10 @@ jobs:
             Full issue comment thread:
             ${{ steps.cmt.outputs.comments }}
             Follow the project .agents/skills rules. Mark completed tasks in tasks.md. Do not run git
-            or `gh pr` commands.
-            Если данных критически не хватает: ничего не меняй, последним сообщением выведи нумерованные
-            вопросы с вариантами ответов на русском — воркфлоу опубликует их в issue.
+            or `gh pr` commands. Уточняющие вопросы не задавай — контекст задачи дан ниже, шаг прояснения
+            считается выполненным; спорные детали реализуй по разумному допущению и отметь их в отчёте.
+            Крайний случай: если реализация объективно невозможна, ничего не меняй и последним сообщением выведи
+            нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует их в issue.
 
       - name: Commit changes or publish questions
         id: commit
@@ -431,7 +462,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A openspec backend frontend docs README.md
           if git diff --cached --quiet; then
-            qtext="$(jq -r 'fromjson? // empty | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
+            qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
             [ -n "$qtext" ] || qtext='(агент не внёс изменений и не задал вопросов — проверь лог прогона)'
             # shellcheck disable=SC2016  # backticks в тексте комментария — literal, не экспансия
             qbody="$(printf '❓ **Агенту нужен ответ хозяина** (изменений по `/qoder %s` нет):\n\n%s\n\n---\nОтветьте комментарием `/qoder %s <ваши ответы>` — цикл продолжится с учётом ответов.\n' "$ROUTE" "$qtext" "$ROUTE")"
@@ -481,6 +512,15 @@ jobs:
       - name: Install OpenSpec CLI
         run: npm i -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
 
+      - name: Provision Qoder commands (repo .qoder → HOME)
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.qoder/commands" "$HOME/.qoder/skills"
+          cp -R .qoder/commands/. "$HOME/.qoder/commands/" 2>/dev/null || true
+          cp -R .qoder/skills/. "$HOME/.qoder/skills/" 2>/dev/null || true
+          ls "$HOME/.qoder/commands/opsx" >/dev/null
+          echo "✓ repo /opsx commands provisioned into \$HOME/.qoder"
+
       - name: Run Qoder agent (archive)
         uses: QoderAI/qoder-action@v0
         with:
@@ -491,6 +531,7 @@ jobs:
             /opsx:archive Change ${{ steps.ctx.outputs.change }} — выполни архивирование без вопросов
             Archive this change: move openspec/changes/${{ steps.ctx.outputs.change }}/ to
             openspec/changes/archive/ with the date prefix, and sync its delta specs into openspec/specs/.
+            Уточняющие вопросы не задавай: PR уже смёржен, решение хозяина выражено самим фактом мержа.
             Do not run git or `gh pr` commands.
 
       - name: Commit archive to main
