@@ -1168,3 +1168,37 @@ fi
 6.5/6.8/6.9 в `tests/openspec-qoder/run-tests.sh` (хелперы `origin_branch_at`,
 `seed_branch_with_artifacts` заводят ветку в origin так, чтобы клон о ней не знал) и мутацией
 «reuse ветки без fetch» в `tests/openspec-qoder/mutation-check.sh`.
+
+---
+
+<a id="headless-agent-inherits-interactive-confirmation-gate"></a>
+
+## Headless-агент останавливается на подтверждении, которое opsx-команда просит у человека
+
+**Symptom.** Комментарий `/qoder update текст в файле другой "Привет мир!"` в issue #4 дал
+прогон без единого изменённого файла; в issue вывалился ❓-комментарий: «Предлагаю правки …
+Подтвердите эти правки словом `да`». Хозяин уже сказал, что делать, — цикл потратил кредиты и
+ничего не применил.
+
+**Root cause.** `.qoder/commands/opsx/update.md` — интерактивная команда, и её шаг 5
+буквально требует: «Write only after the user confirms» плюс guardrail «Confirm every edit with
+the user before writing»; у `archive.md` — «Prompt user for confirmation to continue». Промпт
+воркфлоу закрывал только **уточняющие вопросы** («Уточняющие вопросы не задавай, шаг прояснения
+считается выполненным»), а это отдельный **гейт подтверждения правок**: модель честно показала
+черновик и остановилась. Тот же класс ловушек держит ветка `Explicit OpenSpec request → stop
+before writing and ask how to proceed` (про `openspec init` / `--store`).
+
+**Fix / pattern.** В промпте каждого agent-шага объявлять пройденным **каждый** диалоговый шаг
+команды, а не только прояснение: комментарий хозяина в issue — это и есть подтверждение
+(`update`), мерж PR — решение хозяина (`archive`), репозиторий уже инициализирован (`init/store`).
+Формулировка должна требовать запись в рабочее дерево, потому что коммитит не агент, а шаг
+`Commit …`: «Применяй правки к файлам в рабочем дереве сразу, а перечень внесённого выведи
+последним сообщением».
+
+**Boundary.** Любой воркфлоу, который исполняет human-oriented скилл/команду в CI. Правка самих
+`.qoder/commands/opsx/*.md` не вариант — их перезаписывает `openspec` CLI (см.
+`qodercli-slash-command-args-lost`), поэтому гейт снимается только промптом. Tripwire в
+`tests/openspec-qoder/run-tests.sh` проверяет, что названные в промпте заголовки шагов
+(`Confirm and apply`, `Prompt user for confirmation to continue`, `ask how to proceed`) всё ещё
+есть в файлах команд; мутация «prompt update снова просит подтверждение» в
+`tests/openspec-qoder/mutation-check.sh` не даёт клаузуле молча исчезнуть.
