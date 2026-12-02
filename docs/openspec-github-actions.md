@@ -25,6 +25,12 @@
 `QODER_PERSONAL_ACCESS_TOKEN`. Чужие события и обычные комментарии (без префикса
 `/qoder`) дают `route=''` → агент не вызывается, кредиты не тратятся.
 
+Требования к тексту команды: `/qoder` и подкоманда — отдельные токены в **первой
+непустой строке** комментария (`/qoder apply`, `/qoder update <замечание>`,
+`/qoder propose <ответы>`). Ведущие пробелы, пустые строки перед командой и таб
+вместо пробела допустимы; `/qoderapply` или команда внутри цитаты не сработают —
+разбор идёт по токенам, а не подстрокой.
+
 Связка issue ↔ change ↔ PR держится в самом PR: ветка `openspec/<change>`, а в теле
 PR строки `Closes #<issue>` и `OpenSpec-Change: <change>`. По ним `update`/`apply`
 находят PR, а `archive` — имя чанжа.
@@ -56,7 +62,9 @@ Headless-режим qodercli (`-p`) не может задавать вопро�
    «❓ **Агенту нужен ответ хозяина**» с текстом вопросов и инструкцией для ответа.
 5. Хозяин отвечает в том же issue командой `/qoder propose <ответы>` (или
    `/qoder update` / `/qoder apply`) — маршрут перезапускается, и агент видит уже всю
-   переписку, включая ответы.
+   переписку, включая ответы. Отвечать лучше по существу вопроса (имя файла, ожидаемое
+   содержимое, критерий приёмки): абстрактный ответ вроде «новый чанж» с высокой вероятностью
+   приведёт к тому же вопросу.
 
 То есть задавать задачу, читать вопросы и отвечать на них можно, не выходя из issue.
 
@@ -178,6 +186,62 @@ env:
 При желании можно добавить лимит по размеру диффа (как в recipes `qoder-action`) —
 сейчас не реализовано.
 
+## Проверка воркфлоу локально (bash-контур)
+
+Живой прогон лейблом стоит кредитов и показывает только одну ветку кода, поэтому вся
+bash-логика `.github/workflows/openspec-qoder.yml` покрывается локальным контуром
+[`tests/openspec-qoder/`](../tests/openspec-qoder). Сеть, секреты и агент не используются:
+`run:`-блоки вынимаются прямо из YAML (`extract-steps.sh`) и исполняются против двойников
+`gh`/`npm`/`openspec` с локальным bare-репозиторием вместо `origin` и изолированным `HOME`.
+
+```bash
+bash tests/openspec-qoder/run-tests.sh                  # вся суита (191 проверка)
+bash tests/openspec-qoder/run-tests.sh --filter propose # одна группа по подстроке
+bash tests/openspec-qoder/mutation-check.sh             # тесты не вакуумные
+```
+
+Что проверяется:
+
+- **поведение шагов**: маршрутизация `/qoder` по токенам, owner-gate и причины отказа,
+  derivation `change` из заголовка issue, сборка контекста (тело + тред), извлечение
+  вопросов из `output_file` (stream-json), `commit`/`push`, комментарии в issue,
+  маркер `OpenSpec-Change`, state-file `created=`/`change=`;
+- **статика по реальной CLI** (`lint-gh-flags.sh`): каждый `gh …` в шагах использует флаги,
+  которые есть в `gh <команда> --help`, и существующую подкоманду — именно так всплывает
+  «`gh pr view --head`» (`--head` есть у `pr list`/`pr create`, у `pr view` ветка позиционная);
+- **статика ссылок** (`lint-refs.sh`): `steps.<id>.outputs.<key>`, `needs.<job>.outputs.<key>`
+  и `inputs.<name>` ссылаются на объявленный `id`/`outputs`/`input`, шаг-источник идёт
+  раньше ссылки, а ключ действительно пишется в `$GITHUB_OUTPUT` (оба формата — `k=v` и
+  `k<<DELIM`); `outputs` из `uses:`-экшенов не считаются ошибкой;
+- **сам харнесс**: число `run:` в YAML равно числу извлечённых скриптов, каждый исполнен
+  тестами, каждое `${{ }}` получает значение, двойники ведут себя как оригиналы
+  (мок `gh` отвергает `pr view --head`, пустой `--jq` даёт пустую строку, `openspec`
+  до установки отвечает 127);
+- **мутационная проверка** (`mutation-check.sh`): каждый ранее найденный дефект
+  возвращается в воркфлоу по одному, и суита обязана на него упасть. Мутант, который
+  суита не поймала, — это слепая зона (тот же класс «тихо зелёного», что и падающий
+  без внимания `run`-скрипт).
+
+Ограничения контура: `if:` и job-level `outputs:` не подставляются в песочницу (`if`
+в тестах не вычисляется — его заменяет явный вызов шага, а корректность ссылок в `if:`
+покрывает `lint-refs.sh`); промпты агента и `uses: QoderAI/qoder-action` не исполняются
+вовсе — вместо лога агента подставляется stream-json-фикстура.
+
+Контур запускается в CI workflow [`openspec-qoder-tests.yml`](../.github/workflows/openspec-qoder-tests.yml)
+на PR, затрагивающих воркфлоу или `tests/openspec-qoder/`, и на push в `main`
+(суита + мутационная проверка + `actionlint`). Это единственный способ поймать регрессию
+bash-логики до мержа: `ci.yml` на PR не запускается, а живой прогон после мержа тратит кредиты.
+
+Тот же харнесс переиспользуется ещё двумя контурами: [`tests/e2e-prod/`](../tests/e2e-prod)
+для `.github/workflows/e2e-prod.yml` (двойники `curl`/`sleep`/`ss`/`npm`/`npx`/`docker` плюс
+локальный git-remote вместо второго `actions/checkout`) и
+[`tests/ops-scripts/`](../tests/ops-scripts) для `start-*.sh`/`stop-*.sh`,
+`scripts/docker-health.sh` и `.husky/pre-commit`. В них шаг исполняется теми же флагами, что
+и раннер (`bash -e -o pipefail`), в каталоге `working-directory` шага и под `STEP_TIMEOUT`, —
+иначе суита остаётся зелёной, проверяя не тот код
+(см. [`pitfalls.md#bash-test-harness-false-green`](pitfalls.md#bash-test-harness-false-green)).
+Оба контура гоняются джобами `ops-scripts` и `e2e-prod-workflow` в `ci.yml`.
+
 ## Известные ограничения (проверить на smoke)
 
 - **Проектный `.mcp.json`**: в репозитории объявлены MCP-серверы (postgres/docker/minio/playwright).
@@ -195,11 +259,14 @@ env:
   и не задал вопросов» — значит `output_file` не вычитался, смотрите лог шага агента.
 - **`actionlint`**: воркфлоу проверен `rhysd/actionlint` (через docker) — чисто, exit 0
   (включая shellcheck-вложенные скрипты). Перепроверяйте после правок:
-  `docker run --rm -v "$PWD":/work:ro -w /work rhysd/actionlint:latest`.
+  `docker run --rm -v "$PWD":/work:ro -w /work rhysd/actionlint:1.7.12`.
+  `actionlint` ловит синтаксис и невалидные выражения, но не содержание bash-логики —
+  для этого нужен [локальный контур](#проверка-воркфлоу-локально-bash-контур).
 
 ## Related
 
 - Скилл-источник команд: [`.qoder/commands/opsx/`](../.qoder/commands/opsx)
 - Скиллы агента: [`.agents/skills/`](../.agents/skills)
 - Существующие CI: [`ci.yml`](../.github/workflows/ci.yml), [`e2e-prod.yml`](../.github/workflows/e2e-prod.yml)
+- Контур проверки этого воркфлоу: [`openspec-qoder-tests.yml`](../.github/workflows/openspec-qoder-tests.yml), [`tests/openspec-qoder/`](../tests/openspec-qoder)
 - План изменения: [`openspec/changes/add-github-actions-coder-openspec/`](../openspec/changes/add-github-actions-coder-openspec)

@@ -215,11 +215,18 @@ npm run test:watch
 
 ## 5. CI / GitHub Actions
 
-- **`ci.yml`** — push/PR в `main`:
+- **`ci.yml`** — push в `main` + manual dispatch (на PR не запускается):
   1. `npm ci` в root/backend/frontend.
   2. Линты, сборки, unit-тесты (backend Vitest + frontend Jest).
   3. Публикация JUnit через `dorny/test-reporter` из
      `backend/test-results/junit.xml` и `frontend/test-results/junit.xml`.
+  4. Job `ops-scripts`: `tests/ops-scripts/run-tests.sh` + `mutation-check.sh`
+     (start/stop-скрипты, `scripts/docker-health.sh`, `.husky/pre-commit` на двойниках
+     `docker`/`npm`/`npx` и песочном git-репозитории).
+  5. Job `e2e-prod-workflow`: `tests/e2e-prod/run-tests.sh` + `mutation-check.sh` —
+     bash-логика `e2e-prod.yml` (накладывание `frontend/` из другого ref, ожидание
+     backend, шаг диагностики) на двойниках `curl`/`sleep`/`ss`/`npm`/`npx`/`docker`
+     и локальном git-remote.
 - **`e2e-prod.yml`** — manual dispatch:
   1. `npm run install:all` + `start:prod`.
   2. Backend e2e (`npm run test:e2e` из `backend/`).
@@ -231,7 +238,36 @@ npm run test:watch
 
 Второй `actions/checkout` на другой ref в e2e-prod заменён на `git fetch +
 git archive` из-за gitlink-проблемы сабмодуля — см.
-[`pitfalls.md#github-actions-gitlink`](pitfalls.md#github-actions-gitlink).
+[`pitfalls.md#github-actions-gitlink`](pitfalls.md#github-actions-gitlink). Значения
+`workflow_dispatch` в `run:` подаются только через `env:` — подстановка `${{ }}` прямо в текст
+shell превращает имя ветки в код
+([`pitfalls.md#actions-inline-context-shell`](pitfalls.md#actions-inline-context-shell)).
+
+- **`openspec-qoder-tests.yml`** — PR (с paths-фильтром) и push в `main`, плюс manual dispatch:
+  bash-контур `.github/workflows/openspec-qoder.yml` (`tests/openspec-qoder/run-tests.sh`
+  против двойников `gh`/`npm`, статические `lint-gh-flags.sh`/`lint-refs.sh`,
+  `mutation-check.sh`) и `actionlint`. Единственный способ поймать битый `run:`-блок
+  до мержа: живые прогоны `openspec-qoder.yml` тратят Qoder-кредиты и идут только после
+  мержа. Подробности — [`openspec-github-actions.md#проверка-воркфлоу-локально-bash-контур`](openspec-github-actions.md#проверка-воркфлоу-локально-bash-контур).
+
+### Харнесс bash-контуров (`tests/openspec-qoder/lib.sh`)
+
+Общий для `openspec-qoder`, `e2e-prod` и (частично) `ops-scripts`:
+`extract-steps.sh` вытаскивает из YAML `run:`-блоки вместе с `env:`, `if:` и
+`working-directory`; `lib.sh` подставляет контекст GitHub как `${EXPR_NNN}` (ровно так же,
+как это делает раннер — до запуска shell) и исполняет шаг `bash --noprofile --norc -e -o
+pipefail` в каталоге шага, с `STEP_TIMEOUT` вместо вечного зависания. Локальный прогон:
+
+```bash
+bash tests/openspec-qoder/run-tests.sh   # + lint-gh-flags.sh, lint-refs.sh
+bash tests/e2e-prod/run-tests.sh
+bash tests/ops-scripts/run-tests.sh
+bash tests/e2e-prod/mutation-check.sh    # и одноимённые в других контурах
+```
+
+Каждый контур обязан оставлять зелёной базу и убивать все свои мутанты — иначе суита
+проверяет сама себя хуже, чем `actionlint` (см.
+[`pitfalls.md#bash-test-harness-false-green`](pitfalls.md#bash-test-harness-false-green)).
 
 ## 6. Диагностика e2e
 
