@@ -703,6 +703,33 @@ if group "промпты агента"; then
       "--yolo" "$(render "$WORK_DIR/$j.with")"
   done
 
+  # Регресс живого `/qoder update` в issue #4 (комментарий 13:10): агент вывел список правок и
+  # попросил «Подтвердите эти правки словом да», ничего не записав — ветка changed=false ушла в ❓.
+  # Причина не в уточняющем вопросе, а в интерактивном гейте самой команды («Confirm and apply»,
+  # «Prompt user for confirmation to continue»): в headless некому подтверждать, поэтому промпт
+  # обязан объявлять подтверждение полученным.
+  for j in "command/07__run-qoder-agent-update" "archive/05__run-qoder-agent-archive"; do
+    assert_contains "$j: гейт подтверждения объявлен пройденным" \
+      "считается полученным" "$(prompt_body "$WORK_DIR/$j.with")"
+  done
+  assert_contains "update: правки применяются сразу, без просьбы «да»" \
+    "Применяй правки к файлам в рабочем" "$(prompt_body "$WORK_DIR/command/07__run-qoder-agent-update.with")"
+  # Tripwire: формулировки привязаны к реальным шагам генерируемых команд — если openspec CLI
+  # перепишет update.md/archive.md и назовёт гейт иначе, промпт станет слепым.
+  assert_file_contains "гейт есть в команде update" "Confirm and apply" \
+    "$REPO_ROOT/.qoder/commands/opsx/update.md"
+  assert_file_contains "гейт есть в команде archive" "Prompt user for confirmation to continue" \
+    "$REPO_ROOT/.qoder/commands/opsx/archive.md"
+  # Ветка «Explicit OpenSpec request → stop and ask how to proceed» тоже интерактивная: проект
+  # уже инициализирован, спрашивать про init/store не у кого.
+  for j in "propose/06__run-qoder-agent-propose" "command/07__run-qoder-agent-update" \
+           "command/08__run-qoder-agent-apply" "archive/05__run-qoder-agent-archive"; do
+    assert_contains "$j: ветка init/store закрыта" "проект уже инициализирован" \
+      "$(prompt_body "$WORK_DIR/$j.with")"
+  done
+  assert_file_contains "ветка init/store есть в команде propose" "ask how to proceed" \
+    "$REPO_ROOT/.qoder/commands/opsx/propose.md"
+
   # Tripwire: детект потерянного ввода привязан к живой фразе из файла команды. Если OpenSpec
   # перезапишет propose.md и фраза уйдёт, guard в воркфлоу станет слепым.
   lost_re="$(awk -F'\t' '$1=="LOST_INPUT_RE" {print $2; exit}' "$WORK_DIR/GLOBAL.env")"
