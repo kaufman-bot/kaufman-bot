@@ -1,47 +1,53 @@
-#!/bin/sh
-# Pre-commit hook for formatting files in different directories
+#!/usr/bin/env bash
+# Pre-commit: форматирование только тех файлов, которые реально попадают в коммит.
+#
+# Исторические дефекты этого хука в прежнем виде:
+#  - не было `set -e`: упавший prettier/npm молча не блокировал коммит («отформатировано»
+#    при незавершённом форматировании);
+#  - `npm run format` + `git add backend/` стейджил ВСЮ рабочую копию каталога, то есть
+#    в коммит могли попасть нестейдженные правки, к которым коммит отношения не имеет;
+#  - `cd backend && ... ; cd ..` при неудачном `cd` уходил в каталог выше репозитория,
+#    и `git add frontend/` выполнялся не там;
+#  - во frontend нет ни зависимости prettier, ни конфига — `npx prettier` в не-TTY
+#    спрашивает разрешение на установку и вешает коммит (или падает), а при успехе
+#    переписывал весь src/ дефолтными правилами prettier.
+#
+# Проверка: tests/ops-scripts/run-tests.sh (запускает хук в песочном git-репозитории
+# с двойником prettier; кредиты и сеть не используются).
+set -euo pipefail
 
-# Get list of staged files
-STAGED_FILES=$(git diff --cached --name-only)
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
 
-# Check if there are any staged files
-if [ -z "$STAGED_FILES" ]; then
-    echo "No staged files to format"
-    exit 0
-fi
+format_project() { # <каталог проекта> — форматирует staged-файлы ACM внутри него
+  local pkg="$1" f
+  local -a files=() rel=()
 
-echo "Running formatting on staged files..."
+  # -z + read -d '' : пути с пробелами и переводами строк не ломают разбор;
+  # --diff-filter=ACM : удалённые файлы prettier не получает
+  while IFS= read -r -d '' f; do
+    files+=("$f")
+  done < <(git diff --cached --name-only --diff-filter=ACM -z -- "$pkg/")
 
-# Variables to track which directories need formatting
-FORMAT_FRONTEND=false
-FORMAT_BACKEND=false
+  [ "${#files[@]}" -gt 0 ] || return 0
 
-# Check each staged file and determine which directories need formatting
-for file in $STAGED_FILES; do
-    case "$file" in
-        frontend/*)
-            FORMAT_FRONTEND=true
-            ;;
-        backend/*)
-            FORMAT_BACKEND=true
-            ;;
-    esac
-done
+  if [ ! -x "$pkg/node_modules/.bin/prettier" ]; then
+    echo "skip $pkg: prettier не установлен (npm i -D prettier в $pkg/) — файлы коммита не трогаем"
+    return 0
+  fi
+  if [ ! -f "$pkg/.prettierrc" ] && [ ! -f "$pkg/prettier.config.js" ] && [ ! -f "$pkg/.prettierrc.json" ]; then
+    echo "skip $pkg: нет конфига prettier — дефолтные правила переписали бы весь код"
+    return 0
+  fi
 
-# Format backend files if needed
-if [ "$FORMAT_BACKEND" = true ]; then
-    echo "Formatting backend files..."
-    cd backend && npm run format
-    # Add any formatted files back to staging
-    cd .. && git add backend/
-fi
+  for f in "${files[@]}"; do rel+=("${f#"$pkg"/}"); done
+  echo "Formatting ${#rel[@]} staged-файл(ов) в $pkg..."
+  (cd "$pkg" && ./node_modules/.bin/prettier --write -- "${rel[@]}")
+  # стейджим ровно те пути, что были staged до хука — не весь каталог
+  git add -- "${files[@]}"
+}
 
-# Format frontend files if needed
-if [ "$FORMAT_FRONTEND" = true ]; then
-    echo "Formatting frontend files..."
-    cd frontend && npx prettier --write "src/**/*.ts" "src/**/*.html" "src/**/*.css"
-    # Add any formatted files back to staging
-    cd .. && git add frontend/
-fi
+format_project backend
+format_project frontend
 
-echo "Formatting completed!"
+echo "pre-commit formatting completed"

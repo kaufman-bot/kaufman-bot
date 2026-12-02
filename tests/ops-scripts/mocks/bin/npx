@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Двойник npx: пишет вызов в $CALLS_LOG и ничего не ставит и не запускает
+# (pm2/prisma в песочнице не нужны — важен сам факт и порядок вызовов).
+set -uo pipefail
+printf 'npx %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+exit 0

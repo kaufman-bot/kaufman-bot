@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Двойник npm: пишет вызов в $CALLS_LOG; `npm run build` дополнительно оставляет
+# маркер .mock-build в текущем каталоге — так тест проверяет, что сборка
+# действительно выполнена именно в frontend/ и backend/, а не «где-то».
+set -uo pipefail
+printf 'npm %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+case " $* " in
+  *" run build "*) : > "${PWD}/.mock-build" ;;
+esac
+exit 0

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -e
 
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/docker-health.sh"
+
 # Ensure .env exists
 if [ ! -f ./backend/.env ]; then
   echo "▶ Creating backend/.env from .env.example..."
@@ -12,17 +14,11 @@ docker compose up -d
 
 # Wait for PostgreSQL health check to pass
 echo "Waiting for PostgreSQL to be healthy..."
-while [ "$(docker inspect --format='{{json .State.Health}}' kaufman-bot-db 2>/dev/null | grep -o '"Status":"healthy"')" != '"Status":"healthy"' ]; do
-  sleep 2
-done
-echo "PostgreSQL is healthy"
+wait_healthy kaufman-bot-db
 
 # Wait for MinIO health check to pass
 echo "Waiting for MinIO to be healthy..."
-while [ "$(docker inspect --format='{{json .State.Health}}' kaufman-bot-minio 2>/dev/null | grep -o '"Status":"healthy"')" != '"Status":"healthy"' ]; do
-  sleep 2
-done
-echo "MinIO is healthy"
+wait_healthy kaufman-bot-minio
 
 echo "▶ Running Prisma migrations..."
 cd ./backend

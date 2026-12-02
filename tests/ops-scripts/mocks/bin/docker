@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Двойник docker для tests/ops-scripts: `docker compose …` — no-op,
+# `docker inspect --format=… <name>` отдаёт состояние из окружения:
+#   DOCKER_HEALTH_STATUS    одиночный ответ healthy | starting | no-healthcheck | exited …
+#   DOCKER_HEALTH_SEQUENCE  ответы по порядку через вызовы («none starting healthy»)
+#   DOCKER_INSPECT_FAIL=1   контейнера нет вовсе (как при отсутствии контейнера)
+# Позиция последовательности хранится в $DOCKER_SEQ_POS.
+set -uo pipefail
+printf 'docker %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+case "${1-}" in
+  compose) exit 0 ;;
+  inspect)
+    if [ -n "${DOCKER_INSPECT_FAIL-}" ]; then
+      printf 'Error: No such object: %s\n' "${3-}" >&2
+      exit 1
+    fi
+    if [ -n "${DOCKER_HEALTH_SEQUENCE-}" ]; then
+      pos=0
+      [ -n "${DOCKER_SEQ_POS-}" ] && [ -f "$DOCKER_SEQ_POS" ] && pos="$(cat "$DOCKER_SEQ_POS")"
+      read -r -a seq <<< "$DOCKER_HEALTH_SEQUENCE"
+      [ "$pos" -ge "${#seq[@]}" ] && pos=$((${#seq[@]} - 1))
+      printf '%s\n' "${seq[$pos]}"
+      if [ -n "${DOCKER_SEQ_POS-}" ]; then printf '%s\n' "$((pos + 1))" > "$DOCKER_SEQ_POS"; fi
+      exit 0
+    fi
+    printf '%s\n' "${DOCKER_HEALTH_STATUS-healthy}"
+    ;;
+  *) exit 0 ;;
+esac
