@@ -305,7 +305,7 @@ seed_branch_with_artifacts() { # <change> [содержимое proposal.md]
   mkdir -p "$REPO_DIR/openspec/changes/$1"
   printf '%s\n' "${2:-# proposal}" > "$REPO_DIR/openspec/changes/$1/proposal.md"
   git -C "$REPO_DIR" add -A "openspec/changes/$1" >/dev/null
-  git -C "$REPO_DIR" commit -qm "docs(openspec): propose $1 [skip ci]"
+  git -C "$REPO_DIR" commit -qm "docs(openspec): propose $1"
   git -C "$REPO_DIR" push -q origin "$br"
   git -C "$REPO_DIR" checkout -q main
   git -C "$REPO_DIR" branch -qD "$br"
@@ -348,8 +348,10 @@ if group "propose: Commit artifacts or publish questions"; then
   assert_contains "и объясняет причину" "не вывел ни текста" "$STEP_OUT"
   assert_comment_contains "в issue — ⚠️ без просьбы ответить" "не задал вопросов"
 
-  # 6.4 артефакты есть → коммит и пуш ветки
-  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3 steps.agent.outputs.output_file=
+  # 6.4 артефакты есть → коммит и пуш ветки; тип заголовка агент даёт строкой COMMIT-TYPE
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3
+  agent_stream "$SBX/agent-fix.log" "$(printf 'Чанж готов.\nCOMMIT-TYPE: fix\n')"
+  setctx "steps.agent.outputs.output_file=$SBX/agent-fix.log"
   mkdir -p "$REPO_DIR/openspec/changes/issue-3/specs/x"
   printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-3/proposal.md"
   printf '# spec\n' > "$REPO_DIR/openspec/changes/issue-3/specs/x/spec.md"
@@ -359,6 +361,9 @@ if group "propose: Commit artifacts or publish questions"; then
   assert_out "created=true" created true
   assert_remote_branch "ветка улетела в origin" "openspec/issue-3"
   assert_no_comment "комментарий не публикуется"
+  assert_out "тип коммита взят из ответа агента" type fix
+  assert_contains "заголовок коммита несёт тип агента" "fix(openspec): propose issue-3" \
+    "$(git -C "$ORIGIN_DIR" log -1 --format=%s refs/heads/openspec/issue-3 2>/dev/null || true)"
 
   # 6.5 ветка уже есть в origin, но локального refs/remotes нет (живой прогон issue #4: шаг
   # звал `checkout -b … origin/…` и падал rc 128 «is not a commit») → шаг обязан сделать fetch
@@ -435,9 +440,60 @@ if group "propose: Commit artifacts or publish questions"; then
   kill_sandbox
 fi
 
+# ── 6b. propose: тип коммита из ответа агента ────────────────────────────────
+# Заголовок squash-коммита в main совпадает с заголовком PR, поэтому тип (feat/fix/…) должен
+# описывать суть чанжа, а не быть «docs(openspec)» для любой задачи. Ответ агента — недокументированный
+# ввод: всё, чего нет в списке COMMIT_TYPES, уходит в фолбэк.
+if group "propose: тип коммита из ответа агента"; then
+  propose_type() { # <финальное сообщение агента> → output type шага коммита
+    kill_sandbox; new_sandbox; wf_defaults
+    setctx github.event_name=issues steps.meta.outputs.change=issue-ct
+    agent_stream "$SBX/agent-ct.log" "$1"
+    setctx "steps.agent.outputs.output_file=$SBX/agent-ct.log"
+    mkdir -p "$REPO_DIR/openspec/changes/issue-ct"
+    printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-ct/proposal.md"
+    run_step propose "Commit artifacts or publish questions"
+    out type
+  }
+  assert_eq "COMMIT-TYPE: fix → fix" fix "$(propose_type 'Готово.
+COMMIT-TYPE: fix')"
+  assert_eq "регистр и markdown-обёртка не важны" docs "$(propose_type '**COMMIT-TYPE:** Docs')"
+  assert_eq "пояснение в скобках не мешает" fix "$(propose_type 'COMMIT-TYPE: fix (исправление бага)')"
+  assert_eq "значение в бэктиках" perf "$(propose_type 'COMMIT-TYPE: `perf`')"
+  assert_eq "несколько строк — берётся последняя" chore "$(propose_type 'COMMIT-TYPE: feat
+COMMIT-TYPE: chore')"
+  assert_eq "тип вне списка → фолбэк" feat "$(propose_type 'COMMIT-TYPE: unicorn')"
+  assert_eq "строки нет → фолбэк" feat "$(propose_type 'Готово, артефакты записаны.')"
+  assert_eq "ключ строчными буквами" fix "$(propose_type 'commit-type: FIX')"
+
+  # строчная служебная строка вырезается из вопроса так же: ключ агент может написать в любом
+  # регистре, а технический мусор хозяину показывать нельзя
+  kill_sandbox; new_sandbox; wf_defaults
+  setctx github.event_name=issues steps.meta.outputs.change=issue-ctl
+  agent_stream "$SBX/agent-ctl.log" "$(printf '1. Кладём файл в docs или в корень?\ncommit-type: fix\n')"
+  setctx "steps.agent.outputs.output_file=$SBX/agent-ctl.log"
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "строчная служебная строка не ломает ветку вопроса" 0 "$STEP_RC"
+  assert_comment_contains "вопрос опубликован" "Кладём файл в docs"
+  assert_not_contains "строчная служебная строка тоже вырезана" "commit-type" "$(comments_posted)"
+
+  # служебная строка не должна уезжать в вопрос хозяину
+  kill_sandbox; new_sandbox; wf_defaults
+  setctx github.event_name=issues steps.meta.outputs.change=issue-ctq
+  agent_stream "$SBX/agent-ctq.log" "$(printf '1. Файл в корень или в docs?\nCOMMIT-TYPE: feat\n')"
+  setctx "steps.agent.outputs.output_file=$SBX/agent-ctq.log"
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "вопрос со служебной строкой остаётся зелёным" 0 "$STEP_RC"
+  assert_comment_contains "вопрос опубликован" "Файл в корень или в docs"
+  assert_not_contains "COMMIT-TYPE из тела вопроса вырезан" "COMMIT-TYPE" "$(comments_posted)"
+  kill_sandbox
+fi
+
 # ── 7. propose: открытие PR ──────────────────────────────────────────────────
 if group "propose: Open proposal PR"; then
-  new_sandbox; wf_defaults; setctx steps.meta.outputs.change=issue-3
+  new_sandbox; wf_defaults
+  setctx steps.meta.outputs.change=issue-3 steps.commit.outputs.type=fix \
+    "steps.meta.outputs.title=Создать в корне текстовый файл"
   run_step propose "Open proposal PR"
   assert_rc "PR создан" 0 "$STEP_RC"
   assert_call "gh pr create вызван" "gh pr create"
@@ -448,7 +504,21 @@ if group "propose: Open proposal PR"; then
   assert_contains "и маркером чанжа" "OpenSpec-Change: issue-3" "$body"
   assert_contains "в теле есть подсказки команд" "/qoder apply" "$body"
   assert_eq "base — ветка по умолчанию" "main" "$base"
-  assert_contains "заголовок с именем чанжа" "propose issue-3" "$title"
+  # заголовок PR = заголовок squash-коммита в main: тип из ответа агента + заголовок issue
+  assert_eq "заголовок PR: тип агента и текст issue" "fix: Создать в корне текстовый файл" "$title"
+  assert_contains "тип зафиксирован в теле PR" "OpenSpec-Commit-Type: fix" "$body"
+
+  # нет типа от агента (пустой output) и нет заголовка issue → фолбэки, PR всё равно создаётся;
+  # prs.json очищается, иначе шаг выйдет по проверке «PR уже есть для ветки»
+  wf_defaults; setctx steps.meta.outputs.change=issue-3 steps.commit.outputs.type= steps.meta.outputs.title=
+  set_prs '[]'
+  : > "$CALLS_LOG"
+  run_step propose "Open proposal PR"
+  assert_rc "PR создаётся и без типа, и без заголовка" 0 "$STEP_RC"
+  title="$(jq -r '.[0].title' "$MOCK_STATE/prs.json")"
+  body="$(jq -r '.[0].body' "$MOCK_STATE/prs.json")"
+  assert_contains "заголовок с фолбэком feat и именем чанжа" "feat: propose issue-3" "$title"
+  assert_contains "фолбэк зафиксирован и в теле PR" "OpenSpec-Commit-Type: feat" "$body"
 
   wf_defaults; setctx steps.meta.outputs.change=issue-3
   set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"OpenSpec-Change: issue-3","state":"open","url":"https://github.example/pull/9"}]'
@@ -515,6 +585,25 @@ if group "command: Resolve linked proposal PR"; then
   run_step command "Report missing PR"
   assert_rc "отчёт об отсутствии PR" 0 "$STEP_RC"
   assert_comment_contains "подсказка про лейбл" "openspec:propose"
+
+  # Тип коммита переиспользуется из тела PR: заголовок squash-коммита в main = заголовок PR,
+  # поэтому update/apply не имеют права решать тип заново.
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Change: issue-3\nOpenSpec-Commit-Type: fix","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "тип прочитан из тела PR" commit_type fix
+
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Commit-Type:Docs","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "маркер без пробела и не в нижнем регистре" commit_type docs
+
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Commit-Type: unicorn","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "тип вне COMMIT_TYPES → фолбэк" commit_type feat
+  assert_contains "прогон честно жалуется на маркер" "нет корректного OpenSpec-Commit-Type" "$STEP_OUT"
+
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Change: issue-3","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "PR, созданный вручную, получает фолбэк" commit_type feat
   kill_sandbox
 fi
 
@@ -598,10 +687,11 @@ if group "command: контекст, commit и вопросы"; then
   assert_contains "содержимое дошло до head-ветки" "Привет мир!" \
     "$(origin_file openspec/issue-3 hello-world.txt)"
 
-  # изменения есть → коммит и пуш в head-ветку PR
+  # изменения есть → коммит и пуш в head-ветку PR; тип берётся из ctx (он прочитан из тела PR)
   wf_defaults
   setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
-    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=update
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 steps.ctx.outputs.commit_type=fix \
+    needs.preflight.outputs.route=update
   git -C "$REPO_DIR" push -q origin "main:openspec/issue-3" 2>/dev/null
   mkdir -p "$REPO_DIR/openspec/changes/issue-3"
   printf '# proposal updated\n' > "$REPO_DIR/openspec/changes/issue-3/proposal.md"
@@ -611,7 +701,22 @@ if group "command: контекст, commit и вопросы"; then
   assert_out "changed=true" changed true
   assert_no_comment "без вопроса в issue"
   remote_subject="$(git -C "$ORIGIN_DIR" log -1 --format=%s refs/heads/openspec/issue-3 2>/dev/null || true)"
-  assert_contains "коммит дошёл до head-ветки" "chore(openspec): update #3" "$remote_subject"
+  assert_contains "коммит дошёл до head-ветки" "fix(openspec): update #3" "$remote_subject"
+  # маркер в заголовке уезжает в squash-коммит и глушит pull_request: closed после мержа
+  assert_not_contains "в заголовке нет [skip ci]" "[skip ci]" "$remote_subject"
+
+  # ctx не отдал тип (PR создан вручную без маркера) → фолбэк feat, коммит всё равно лёг
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 steps.ctx.outputs.commit_type= \
+    needs.preflight.outputs.route=update
+  mkdir -p "$REPO_DIR/openspec/changes/issue-3"
+  printf '# proposal updated v2\n' > "$REPO_DIR/openspec/changes/issue-3/proposal.md"
+  clear_comments
+  run_step command "Commit changes or publish questions"
+  assert_rc "коммит без типа не падает" 0 "$STEP_RC"
+  assert_contains "без типа берётся фолбэк feat" "feat(openspec): update #3" \
+    "$(git -C "$ORIGIN_DIR" log -1 --format=%s refs/heads/openspec/issue-3 2>/dev/null || true)"
 
   set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Change: issue-3","state":"open","url":"u"}]'
   clear_comments
@@ -658,6 +763,7 @@ OpenSpec-Change: issue-3"
   assert_rc "архив закоммичен" 0 "$STEP_RC"
   remote_subject="$(git -C "$ORIGIN_DIR" log -1 --format=%s refs/heads/main 2>/dev/null || true)"
   assert_contains "пуш в main случился" "chore(openspec): archive issue-3" "$remote_subject"
+  assert_not_contains "архивный коммит без [skip ci]" "[skip ci]" "$remote_subject"
 
   wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs_change= steps.ctx.outputs.change=issue-3 \
     github.event.pull_request.base.ref=main
@@ -725,6 +831,9 @@ if group "промпты агента"; then
   assert_contains "propose: файл команды подключён явно" ".qoder/commands/opsx/propose.md" "$p_propose"
   assert_contains "propose: контекст issue встроен" "## Тело issue:" "$p_propose"
   assert_contains "propose: ветка прояснения закрыта" "clarify material ambiguity" "$p_propose"
+  # обратный контракт ответа: без этой клаузулы агент не выдаёт тип, а группа 6b подаёт ответ
+  # вручную и дефекта не увидит
+  assert_contains "propose: промпт требует COMMIT-TYPE" 'COMMIT-TYPE: <тип>' "$p_propose"
   assert_not_contains "propose: не осталось необработанных подстановок" '${{' "$p_propose"
 
   # Регресс живого прогона issue #3/#4: qodercli 0.1.18 не доносит аргументы слэш-команды
@@ -986,6 +1095,28 @@ EOS
   if [ "$unset_cnt" = 0 ]; then case_pass "все выражения подставляются тестами"; else
     case_fail "все выражения подставляются тестами" "не задано $unset_cnt"
   fi
+
+  # 13.6 бот-коммиты без [skip ci]: squash-мерж переносит заголовки всех коммитов PR в
+  # сообщение merge-коммита, и GitHub по маркеру не создаёт ни run на push в main, ни
+  # pull_request: closed — архив чанжа теряется целиком (PR #5, merge 8cf21a0).
+  bad_lines="$(grep -n 'git commit -m' "$WF_FILE" | grep -F '[skip ci]' | tr '\n' ' ')"
+  if [ -z "$bad_lines" ]; then
+    case_pass "воркфлоу нигде не пишет [skip ci]"
+  else
+    case_fail "бот-коммиты без [skip ci]" "$bad_lines"
+  fi
+  # tripwire: места коммита на месте, иначе проверка выше «почернела» бы от удаления шага
+  wf_src="$(cat "$WF_FILE")"
+  assert_contains "коммит propose присутствует" 'git commit -m "$ctype(openspec): propose' "$wf_src"
+  assert_contains "коммит update/apply присутствует" 'git commit -m "$ctype(openspec): $ROUTE' "$wf_src"
+  assert_contains "коммит archive присутствует" 'git commit -m "chore(openspec): archive' "$wf_src"
+
+  # 13.7 тип коммита: константы и клаузула промпта на месте. Без них агент перестанет выдавать
+  # COMMIT-TYPE (или в заголовок поедёт произвольный текст), а поведенческие тесты группы 6b этого
+  # не заметят — они подают ответ агента вручную.
+  assert_contains "allowlist типов объявлен в env" "COMMIT_TYPES: 'feat fix" "$wf_src"
+  assert_contains "фолбэк типа объявлен в env" "COMMIT_TYPE_FALLBACK: 'feat'" "$wf_src"
+  assert_contains "маркер типа в теле PR объявлен в env" "COMMIT_TYPE_MARKER: 'OpenSpec-Commit-Type'" "$wf_src"
 fi
 
 # ── 15. сам харнесс: экстрактор, двойники и счётчики покрытого ────────────────
@@ -1111,6 +1242,29 @@ if group "самопроверка двойников"; then
   assert_eq "output_get читает k=v" "v" "$(output_get "$SBX/gho" k)"
   assert_eq "output_get читает многострочный k<<DELIM" "строка1
 строка2" "$(output_get "$SBX/gho" her)"
+
+  # Регресс самого харнесса: assert_contains был построен на `printf | grep -q`, и при
+  # `set -o pipefail` досрочный выход grep обрывал printf (SIGPIPE, rc 141) — проверка
+  # большого текста (весь воркфлоу) время от времени красилась без дефекта в коде.
+  sp="$PASS"; sf="$FAIL"
+  big="$(printf 'x%.0s' {1..200000})needle-в-конце"
+  PASS=0; FAIL=0
+  { for _ in 1 2 3 4 5; do assert_contains '' 'needle-в-конце' "$big"; done; } >/dev/null
+  hp="$PASS"; hf="$FAIL"
+  PASS=0; FAIL=0
+  { for _ in 1 2 3; do assert_contains '' 'нет-такой-иглы' "$big"; done; } >/dev/null
+  hn="$FAIL"; hm="$PASS"
+  PASS="$sp"; FAIL="$sf"
+  if [ "$hp" = 5 ] && [ "$hf" = 0 ]; then
+    case_pass "assert_contains на 200 КБ не даёт ложных фейлов (pipefail + SIGPIPE)"
+  else
+    case_fail "assert_contains краснеет на длинном тексте без причины" "pass=$hp fail=$hf"
+  fi
+  if [ "$hn" = 3 ] && [ "$hm" = 0 ]; then
+    case_pass "assert_contains по-прежнему ловит отсутствие подстроки"
+  else
+    case_fail "assert_contains стал слепым (игла отсутствовала, фейлов: $hn)" "pass=$hm"
+  fi
   kill_sandbox
 fi
 

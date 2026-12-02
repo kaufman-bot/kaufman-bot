@@ -34,11 +34,14 @@ assert_ne() {
   if [ "$2" != "$3" ]; then case_pass "$1"; else case_fail "$1" "значение не должно быть [$3]"; fi
 }
 assert_contains() { # <что> <подстрока> <текст>
-  if printf '%s' "$3" | grep -qF -- "$2"; then case_pass "$1"
+  # Сравнение внутри bash, а не `printf | grep -q`: при pipefail досрочный выход grep
+  # обрывает printf (SIGPIPE, rc 141), и проверка большого текста время от времени
+  # красится без всякого дефекта в воркфлоу.
+  if [[ "$3" == *"$2"* ]]; then case_pass "$1"
   else case_fail "$1" "нет подстроки: [$2]" "текст: $(printf '%s' "$3" | head -c 1500)"; fi
 }
 assert_not_contains() {
-  if printf '%s' "$3" | grep -qF -- "$2"; then case_fail "$1" "неожиданно есть: [$2]"
+  if [[ "$3" == *"$2"* ]]; then case_fail "$1" "неожиданно есть: [$2]"
   else case_pass "$1"; fi
 }
 assert_file_contains() { # <что> <подстрока> <файл>

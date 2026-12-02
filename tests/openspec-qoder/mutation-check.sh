@@ -93,12 +93,71 @@ add_mut 'staging в command-джобе снова whitelist (файл в кор�
   "          git add -A -- openspec backend frontend docs README.md"
 
 add_mut 'заглушка (empty content) не фильтруется в command-джобе' \
-  '| tail -c 60000 | grep -vE "$EMPTY_ANSWER_RE" || true)"' \
-  '| tail -c 60000 || true)"'
+  '| tail -c 60000 | grep -vE "$EMPTY_ANSWER_RE" | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"' \
+  '| tail -c 60000 | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"'
 
 add_mut 'заглушка (empty content) не фильтруется в propose' \
-  'qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" || true)"' \
-  'qtext="$(agent_text)"'
+  'qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"' \
+  'qtext="$(agent_text | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"'
+
+add_mut 'бот-коммит update/apply снова с [skip ci] (мерж глушит архив)' \
+  '          git commit -m "$ctype(openspec): $ROUTE #$ISSUE"' \
+  '          git commit -m "$ctype(openspec): $ROUTE #$ISSUE [skip ci]"'
+
+add_mut 'архивный коммит снова с [skip ci] (main остаётся без проверки)' \
+  '          git commit -m "chore(openspec): archive $CHANGE"' \
+  '          git commit -m "chore(openspec): archive $CHANGE [skip ci]"'
+
+add_mut 'коммит propose снова с [skip ci]' \
+  '            git commit -m "$ctype(openspec): propose $CHANGE (issue #${ISSUE})"' \
+  '            git commit -m "$ctype(openspec): propose $CHANGE (issue #${ISSUE}) [skip ci]"'
+
+# ── Тип итогового коммита (COMMIT-TYPE) ──────────────────────────────────────
+add_mut 'propose игнорирует тип из ответа агента' \
+  '            ctype="$(commit_type)"' \
+  '            ctype="docs"'
+
+add_mut 'allowlist типов изъят из env (в заголовок уходит любой текст агента)' \
+  "  COMMIT_TYPES: 'feat fix refactor perf docs style test build ci chore revert'" \
+  "  COMMIT_TYPES: ''"
+
+add_mut 'propose не отдаёт тип дальше по джобу (output type пуст)' \
+  '            echo "type=$ctype" >> "$GITHUB_OUTPUT"' \
+  '            echo "type=" >> "$GITHUB_OUTPUT"'
+
+add_mut 'в теле PR пишется хардкод docs вместо типа агента' \
+  '            "$ISSUE" "$CHANGE_MARKER" "$CHANGE" "$COMMIT_TYPE_MARKER" "$ctype" "$PROPOSE_LABEL" > "$body_file"' \
+  '            "$ISSUE" "$CHANGE_MARKER" "$CHANGE" "$COMMIT_TYPE_MARKER" "docs" "$PROPOSE_LABEL" > "$body_file"'
+
+add_mut 'заголовок PR теряет тип агента (squash-коммит в main снова docs:)' \
+  '            --title "$ctype: $subject" --body-file "$body_file"' \
+  '            --title "docs: $subject" --body-file "$body_file"'
+
+add_mut 'command-джоб не отдаёт прочитанный тип дальше' \
+  '            echo "commit_type=$ctype"' \
+  '            echo "commit_type="'
+
+add_mut 'служебная строка COMMIT-TYPE не вырезается из вопроса хозяина' \
+  '            qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"' \
+  '            qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" || true)"'
+
+add_mut 'якорь COMMIT_TYPE_LINE_RE требует чистое начало строки (markdown не ловится)' \
+  "  COMMIT_TYPE_LINE_RE: '^[^[:alpha:]]*COMMIT-TYPE:'" \
+  "  COMMIT_TYPE_LINE_RE: '^[[:space:]]*COMMIT-TYPE:'"
+
+add_mut 'регистр ключа COMMIT-TYPE не игнорируется при чтении типа' \
+  'grep -iE "$COMMIT_TYPE_LINE_RE" | tail -1' \
+  'grep -E "$COMMIT_TYPE_LINE_RE" | tail -1'
+
+add_mut 'строчная служебная строка не вырезается из ❓-вопроса' \
+  '            qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"' \
+  '            qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" | grep -vE "$COMMIT_TYPE_LINE_RE" || true)"'
+
+add_mut 'промпт propose не просит вывести COMMIT-TYPE (тип всегда фолбэк)' \
+  '            Последней строкой финального сообщения выведи машиночитаемую строку
+            `COMMIT-TYPE: <тип>`, где <тип> — один из Conventional Commits по сути чанжа: feat' \
+  '            Тип коммита воркфлоу подставит сам, агенту его не выводить:
+            разбирать суть чанжа для заголовка не требуется'
 
 # ── Прогон суиты с подменённым воркфлоу ─────────────────────────────────────
 run_suite() { # <файл-воркфлоу> <лог>

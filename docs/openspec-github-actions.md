@@ -32,8 +32,33 @@
 разбор идёт по токенам, а не подстрокой.
 
 Связка issue ↔ change ↔ PR держится в самом PR: ветка `openspec/<change>`, а в теле
-PR строки `Closes #<issue>` и `OpenSpec-Change: <change>`. По ним `update`/`apply`
-находят PR, а `archive` — имя чанжа.
+PR строки `Closes #<issue>`, `OpenSpec-Change: <change>` и `OpenSpec-Commit-Type: <тип>`.
+По ним `update`/`apply` находят PR, а `archive` — имя чанжа.
+
+## Тип итогового коммита
+
+Заголовок squash-коммита в `main` совпадает с заголовком PR, поэтому тип Conventional Commits
+ставится именно туда: агент заканчивает сообщение propose машиночитаемой строкой
+`COMMIT-TYPE: <тип>` (`feat`, `fix`, `refactor`, `perf`, `docs`, `style`, `test`, `build`,
+`ci`, `chore`, `revert`), а воркфлоу:
+
+- берёт последнюю такую строку и первое слово значения — регистр, markdown-обёртка
+  (`**COMMIT-TYPE:** fix`), бэктики и пояснение в скобках (`fix (исправление)`) не важны;
+- сверяет со списком `COMMIT_TYPES` в env воркфлоу; всё вне списка (нет строки, выдуманный
+  тип, мусор) уходит в `COMMIT_TYPE_FALLBACK: feat` — ответ LLM считается недокументированным
+  вводом и в заголовок коммита в чистом виде не попадает;
+- пишет тип в коммит ветки (`fix(openspec): propose <change> (issue #N)`), в заголовок PR
+  (`fix: <заголовок issue>`) и в тело PR (`OpenSpec-Commit-Type: fix`);
+- в `update`/`apply` читает тип из тела PR и переиспользует его (`fix(openspec): apply #N`),
+  чтобы заголовок PR и история коммитов не разъехались по разным прогонам; PR, созданный
+  вручную без маркера, получает `feat` и предупреждение в лог;
+- вырезает служебную строку из текста ❓-вопроса — хозяин видит только вопрос.
+
+Архивный коммит остаётся `chore(openspec): archive <change>`: это служебная запись репозитория,
+а не изменение продукта. Список `COMMIT_TYPES` — типы из
+[`.agents/skills/git-onboarding-commit/SKILL.md`](../.agents/skills/git-onboarding-commit/SKILL.md)
+плюс `perf`, `build`, `revert` (полнота Conventional Commits). Если тип выбран неверно,
+достаточно отредактировать заголовок PR до мержа — на squash-мерже именно он попадает в `main`.
 
 ## Цикл вопрос-ответ через issue
 
@@ -77,7 +102,8 @@ Headless-режим qodercli (`-p`) не может задавать вопро�
 
 ## Контракт промпта агента
 
-Промпт каждого шага-агента строится по четырём правилам — они проверяются
+Промпт каждого шага-агента строится по четырём правилам и одному обратному контракту —
+всё это проверяется
 [`tests/openspec-qoder/run-tests.sh`](../tests/openspec-qoder) (группа «промпты агента»):
 
 1. **Первая непустая строка — не slash-команда.** На запиненном `qodercli 0.1.18` аргументы
@@ -101,6 +127,11 @@ Headless-режим qodercli (`-p`) не может задавать вопро�
      Заголовки гейтов закреплены tripwire-ассертами: суита проверяет, что названные в промпте
      шаги действительно есть в `.qoder/commands/opsx/*.md`. Перезагенерирует их `openspec` CLI и
      назовёт иначе — тест покраснеет и напомнит синхронизировать промпт.
+5. **Обратный контракт ответа (propose).** Финальное сообщение агента заканчивается
+   машиночитаемой строкой `COMMIT-TYPE: <тип>` — из неё берётся тип коммита и заголовка PR
+   (см. «Тип итогового коммита»). Это единственные данные, которые агент возвращает воркфлоу
+   кроме файлов и текста вопроса: строка вырезается из ❓-комментария, в артефактах OpenSpec не
+   дублируется, а всё вне `COMMIT_TYPES` уходит в фолбэк `feat`.
 
 Имя чанжа выводится из заголовка issue: транслитерация кириллицы (`translit()` в шаге
 `Resolve change name`), затем kebab-case, обрезка до 60 символов, префикс `change-` если
@@ -160,7 +191,7 @@ gh api repos/kaufman-bot/kaufman-bot/actions/permissions/workflow \
 
 ### 5. Branch protection для `main` (нужен прямой push архива)
 
-Маршрут `archive` пушит коммит `[skip ci]` напрямую в `main`. Если на `main` включён
+Маршрут `archive` пушит коммит напрямую в `main`. Если на `main` включён
 branch protection (защитный rule):
 
 - **Settings → Branches → `main`**: включите
@@ -193,6 +224,9 @@ env:
    `OpenSpec Qoder Automation → Propose change from issue`. По завершении:
    - создан branch `openspec/<change>` и PR с артефактами `proposal.md`,
      `specs/**`, `design.md`, `tasks.md`;
+   - PR называется `<тип>: <заголовок issue>` — тип агент выбрал по сути чанжа
+     (`feat`, `fix`, `refactor`, …), именно этот заголовок после squash-мержа попадёт
+     в `main` (см. «Тип итогового коммита»);
    - в issue появится комментарий-отчёт со ссылкой на PR;
    - либо, если агенту не хватает данных, — комментарий «❓ Агенту нужен ответ» с
      вопросами; ответьте `/qoder propose <ответы>` (см. «Цикл вопрос-ответ»).
@@ -206,7 +240,7 @@ env:
 5. **Вслейте PR в `main`** → воркфлоу поймёт `pull_request: closed` + `merged=true` и
    запустит `Archive change on merge`: перенесёт `openspec/changes/<change>/` в
    `openspec/changes/archive/<date>-<change>/`, синхронизирует дельты в `openspec/specs/`
-   и запушит коммит `chore(openspec): archive <change> [skip ci]` в `main`.
+   и запушит коммит `chore(openspec): archive <change>` в `main`.
 
 ## Управление и диагностика
 
@@ -227,8 +261,15 @@ env:
   пустое финальное сообщение. Воркфлоу вырезает эту заглушку (`EMPTY_ANSWER_RE`) и красит
   джоб как при пустом выводе; если вместе с ней агент выдал настоящий вопрос, публикуется
   он, а заглушка из его тела вырезается.
-- **Рекурсия CI исключена**: коммиты несут `[skip ci]`; комментарии бота
-  (`github-actions[bot]`, не OWNER и не админ репо) не триггерят маршруты.
+- **Рекурсия CI исключена структурой триггеров, а не `[skip ci]`**: у `openspec-qoder.yml`
+  нет push-триггера, `ci.yml` слушает только push в `main`, `openspec-qoder-tests.yml` —
+  изменения воркфлоу и `tests/openspec-qoder`. Комментарий бота (`github-actions[bot]`,
+  не OWNER и не админ репо) маршруты тоже не триггерит.
+- **Маркер `[skip ci]` в коммитах запрещён (ни в ветке чанжа, ни в архивном)**: GitHub
+  пропускает его по **любому** месту сообщения коммита, а squash-мерж собирает заголовки всех
+  коммитов PR в тело merge-коммита. Итог — ни `pull_request: closed`, ни push-прогона `ci.yml`:
+  слитый чанж остаётся неархивированным, а `main` — без проверки. Так вышло у PR #5
+  (merge `8cf21a0`): 0 runs, 0 check-suites на коммите.
 
 ## Альтернатива: archive через PR (если нельзя пушить в `main`)
 
@@ -239,7 +280,7 @@ env:
 - run: |
     git checkout -b "openspec/archive-$CHANGE"
     git add -A openspec
-    git commit -m "chore(openspec): archive $CHANGE [skip ci]"
+    git commit -m "chore(openspec): archive $CHANGE"
     git push origin "openspec/archive-$CHANGE"
 - uses: actions/github-script@v7 # gh pr create --base main ...
 ```
@@ -268,7 +309,7 @@ bash-логика `.github/workflows/openspec-qoder.yml` покрывается 
 `gh`/`npm`/`openspec` с локальным bare-репозиторием вместо `origin` и изолированным `HOME`.
 
 ```bash
-bash tests/openspec-qoder/run-tests.sh                  # вся суита (262 проверки)
+bash tests/openspec-qoder/run-tests.sh                  # вся суита (301 проверка)
 bash tests/openspec-qoder/run-tests.sh --filter propose # одна группа по подстроке
 bash tests/openspec-qoder/mutation-check.sh             # тесты не вакуумные
 ```

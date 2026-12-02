@@ -6,7 +6,7 @@ name: OpenSpec Qoder Automation
 #   - комментарий "/qoder propose <ответы>"    → перезапуск пропозала с ответами на вопросы
 #   - комментарий "/qoder update <замечание>"  → артефакты чанжа обновлены в PR
 #   - комментарий "/qoder apply"               → реализация задач чанжа в PR
-#   - смёржил связанный PR в main              → чанж заархивирован в main ([skip ci])
+#   - смёржил связанный PR в main              → чанж заархивирован в main
 # Вопрос-ответ: если агенту не хватает данных, он публикует вопросы комментарием в issue;
 # хозяин отвечает тем же /qoder-командой — весь тред issue попадает агенту в контекст.
 # Каждый вызов: --yolo (headless без подтверждений), шаг прояснения команды объявлен
@@ -68,6 +68,20 @@ env:
   # «нет ни изменений, ни вопросов» уходит хозяину как ❓ с просьбой ответить на несуществующий
   # вопрос (живой прогон `/qoder apply` в issue #4, run 46894682705).
   EMPTY_ANSWER_RE: '^[[:space:]]*\(empty content\)[[:space:]]*$'
+  # Тип коммита по Conventional Commits выбирает сам агент машиночитаемой строкой
+  # «COMMIT-TYPE: <тип>» в финальном сообщении: заголовок squash-коммита в main обязан
+  # описывать суть чанжа (новая возможность, исправление, рефакторинг…), а не быть
+  # «docs(openspec)» для любой задачи. Значение сверяется со списком, иначе фолбэк.
+  COMMIT_TYPES: 'feat fix refactor perf docs style test build ci chore revert'
+  COMMIT_TYPE_FALLBACK: 'feat'
+  # Маркер в теле PR: тип фиксируется один раз при пропозале и не «прыгает» в update/apply,
+  # иначе заголовок PR менялся бы после того, как хозяин начал ревью.
+  COMMIT_TYPE_MARKER: 'OpenSpec-Commit-Type'
+  # Та же строка, что просим у агента: при ветке «вопрос хозяину» она вырезается из тела,
+  # чтобы в issue не ушёл технический мусор вместо читаемого вопроса. Префикс не обязан быть
+  # чистым пробелом: модели пишут «**COMMIT-TYPE:** feat» и «- COMMIT-TYPE: feat», поэтому
+  # начало строки допускается любое не-буквенное.
+  COMMIT_TYPE_LINE_RE: '^[^[:alpha:]]*COMMIT-TYPE:'
 
 jobs:
   # ── Общий гейт: хозяин + секрет + маршрутизация события в команду ─────────────
@@ -301,6 +315,11 @@ jobs:
             «Допущения» файла proposal.md.
             Не выполняй git и gh pr команды; только создай и заполни файлы чанжа.
             Все артефакты пиши на русском.
+            Последней строкой финального сообщения выведи машиночитаемую строку
+            `COMMIT-TYPE: <тип>`, где <тип> — один из Conventional Commits по сути чанжа: feat
+            (новая возможность), fix (исправление), refactor, perf, docs, style, test, build, ci,
+            chore, revert. Строку читает воркфлоу и ставит тип в заголовки коммита и PR; в
+            артефактах OpenSpec её не дублируй.
             Крайний случай: если создать артефакты объективно невозможно, ничего не меняй и последним
             сообщением выведи нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует
             их комментарием в issue.
@@ -327,9 +346,22 @@ jobs:
           # Настоящий вопрос хозяина = штатный исход: комментарий в issue вместо PR.
           # Пустой вывод и шаблонный вопрос шага 1 — дефекты автоматизации: они обязаны
           # краснить джоб, иначе прогон остаётся «зелёным», а в issue уходит бесполезный текст.
+          # Тип коммита/PR из ответа агента: сверка по списку, иначе фолбэк. Первое sed снимает
+          # всё до двоеточия, второе — markdown-обёртку (`**COMMIT-TYPE:** feat`), awk берёт
+          # первое слово (агент пишет и «fix (исправление)»), tr -cd добивает остаток обёртки.
+          commit_type() {
+            local t
+            t="$(agent_text | tr -d '\r' | grep -iE "$COMMIT_TYPE_LINE_RE" | tail -1 \
+                | sed -E 's/^[^:]*:[[:space:]]*//; s/^[^A-Za-z]+//' | awk '{print $1}' \
+                | tr '[:upper:]' '[:lower:]' | tr -cd '[:lower:]')"
+            case " $COMMIT_TYPES " in
+              *" $t "*) printf '%s' "$t"; return ;;
+            esac
+            printf '%s' "$COMMIT_TYPE_FALLBACK"
+          }
           ask_owner() { # $1 — что именно не сделано (для ::error::)
             local qtext qbody
-            qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" || true)"
+            qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"
             if [ -z "$(printf '%s' "$qtext" | tr -d '[:space:]')" ]; then
               echo "::error::$1: агент не вывел ни текста, ни артефактов — проверь prompt шага 'Run Qoder agent (propose)'"
               post "⚠️ **Агент не создал артефакты и не задал вопросов** (чанж \`$CHANGE\`). Ответ в issue не требуется — нужен разбор прогона."
@@ -379,14 +411,18 @@ jobs:
             if [ "$reused" = yes ]; then
               # повторный прогон дал то же содержимое: на ветке чанж уже закоммичен, PR открывается по ней
               echo "created=true" >> "$GITHUB_OUTPUT"
+              echo "type=$(commit_type)" >> "$GITHUB_OUTPUT"
             else
               # каталог есть, но коммитить нечего: PR открывать не за чем, иначе шаг PR упадёт на пустой ветке
               ask_owner 'каталог чанжа создан, но пуст (артефакты не записаны)'
               exit 0
             fi
           else
+            ctype="$(commit_type)"
             echo "created=true" >> "$GITHUB_OUTPUT"
-            git commit -m "docs(openspec): propose $CHANGE (issue #${ISSUE}) [skip ci]"
+            echo "type=$ctype" >> "$GITHUB_OUTPUT"
+            # [skip ci] здесь запрещён: он уезжает в squash-коммит и глушит архив после мержа.
+            git commit -m "$ctype(openspec): propose $CHANGE (issue #${ISSUE})"
             git push origin "$BR"
           fi
 
@@ -398,16 +434,23 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE: ${{ github.event.issue.number }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ISSUE_TITLE: ${{ steps.meta.outputs.title }}
+          CTYPE: ${{ steps.commit.outputs.type }}
         run: |
           set -euo pipefail
           if gh pr list --repo "$REPO" --head "openspec/$CHANGE" --state all --json number --jq '.[0].number' | grep -q .; then
             echo "PR already exists for openspec/$CHANGE; skipping create"; exit 0
           fi
+          # Заголовок PR = заголовок squash-коммита в main (GitHub берёт title + «(#N)»), поэтому
+          # тип берётся из ответа агента, а подзаголовком служит заголовок issue: в истории
+          # «feat: Создать в корне текстовый файл» читается, в отличие от slug-имени чанжа.
+          ctype="$CTYPE"; [ -n "$ctype" ] || ctype="$COMMIT_TYPE_FALLBACK"
+          subject="$ISSUE_TITLE"; [ -n "$subject" ] || subject="propose $CHANGE"
           body_file="$(mktemp)"
-          printf 'Closes #%s\n%s: %s\n\nСформировано Qoder-агентом по лейблу %s.\n\nДальнейшие команды в комментариях issue:\n- /qoder update <замечание> — править артефакты\n- /qoder apply — сгенерить реализацию\n' \
-            "$ISSUE" "$CHANGE_MARKER" "$CHANGE" "$PROPOSE_LABEL" > "$body_file"
+          printf 'Closes #%s\n%s: %s\n%s: %s\n\nСформировано Qoder-агентом по лейблу %s.\n\nДальнейшие команды в комментариях issue:\n- /qoder update <замечание> — править артефакты\n- /qoder apply — сгенерить реализацию\n' \
+            "$ISSUE" "$CHANGE_MARKER" "$CHANGE" "$COMMIT_TYPE_MARKER" "$ctype" "$PROPOSE_LABEL" > "$body_file"
           gh pr create --repo "$REPO" --base "$DEFAULT_BRANCH" --head "openspec/$CHANGE" \
-            --title "docs(openspec): propose $CHANGE" --body-file "$body_file"
+            --title "$ctype: $subject" --body-file "$body_file"
 
       - name: Report on issue
         if: steps.commit.outputs.created == 'true'
@@ -452,11 +495,20 @@ jobs:
           head="$(jq -r .headRefName <<<"$json")"
           # маркер мог быть записан и без пробела после двоеточия — берём хвост, а не $2 у awk
           change="$(jq -r .body <<<"$json" | grep -oE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | head -1 | sed -E 's/^[^:]+:[[:space:]]*//' || true)"
+          # Тип коммита берём из тела PR (его записал пропозал), а не решаем заново: иначе
+          # заголовок PR и история коммитов разъехались бы по разным прогонам. PR, созданный
+          # вручную без маркера, получает фолбэк.
+          ctype="$(jq -r .body <<<"$json" | grep -oE "${COMMIT_TYPE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | head -1 | sed -E 's/^[^:]+:[[:space:]]*//' | tr '[:upper:]' '[:lower:]' || true)"
+          case " $COMMIT_TYPES " in
+            *" $ctype "*) : ;;
+            *) echo "::warning::в теле PR нет корректного ${COMMIT_TYPE_MARKER} — беру ${COMMIT_TYPE_FALLBACK}"; ctype="$COMMIT_TYPE_FALLBACK" ;;
+          esac
           {
             echo "found=true"
             echo "pr=$number"
             echo "head=$head"
             echo "change=$change"
+            echo "commit_type=$ctype"
           } >> "$GITHUB_OUTPUT"
 
       - name: Report missing PR
@@ -575,6 +627,7 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENT_OUT: ${{ steps.agentUpdate.outputs.output_file || steps.agentApply.outputs.output_file }}
+          CTYPE: ${{ steps.ctx.outputs.commit_type }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -588,7 +641,7 @@ jobs:
           if git diff --cached --quiet; then
             # «(empty content)» — заглушка qodercli вместо пустого финального сообщения: без
             # фильтра она проходит проверку на непустой текст, и в issue уходит ❓ без вопроса.
-            qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 | grep -vE "$EMPTY_ANSWER_RE" || true)"
+            qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 | grep -vE "$EMPTY_ANSWER_RE" | grep -viE "$COMMIT_TYPE_LINE_RE" || true)"
             # Тот же класс дефектов, что и в propose: пустой вывод и шаблонный вопрос
             # про «какой чанж» означают, что ввод до агента не дошёл, — красним джоб.
             if [ -z "$(printf '%s' "$qtext" | tr -d '[:space:]')" ]; then
@@ -610,7 +663,13 @@ jobs:
             exit 0
           fi
           echo "changed=true" >> "$GITHUB_OUTPUT"
-          git commit -m "chore(openspec): $ROUTE #$ISSUE [skip ci]"
+          # Без [skip ci]: squash-мерж собирает заголовки всех коммитов PR в сообщение
+          # merge-коммита, а GitHub по этому маркеру не создаёт ни run на push в main, ни
+          # pull_request: closed — то есть архив чанжа молча теряется (PR #5, merge 8cf21a0).
+          # Лишних прогонов это не добавляет: ci.yml слушает только push в main, а
+          # openspec-qoder-tests.yml — изменения воркфлоу и tests/openspec-qoder.
+          ctype="$CTYPE"; [ -n "$ctype" ] || ctype="$COMMIT_TYPE_FALLBACK"
+          git commit -m "$ctype(openspec): $ROUTE #$ISSUE"
           git push origin "HEAD:$HEAD"
 
       - name: Report on issue
@@ -705,5 +764,7 @@ jobs:
             echo "Нечего архивировать: чанжа $CHANGE уже нет в openspec/changes."
             exit 0
           fi
-          git commit -m "chore(openspec): archive $CHANGE [skip ci]"
+          # Тот же класс: маркер в этом коммите оставил бы main без проверки после
+          # записи бота, а рекурсии нет — archive слушает только pull_request: closed.
+          git commit -m "chore(openspec): archive $CHANGE"
           git push origin "HEAD:$BASE"
