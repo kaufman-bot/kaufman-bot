@@ -64,15 +64,20 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           ACTION: ${{ github.event.action }}
+          REPO: ${{ github.repository }}
           ISSUE_ASSOC: ${{ github.event.issue.author_association }}
+          ISSUE_USER: ${{ github.event.issue.user.login }}
           COMMENT_ASSOC: ${{ github.event.comment.author_association }}
+          COMMENT_USER: ${{ github.event.comment.user.login }}
           PR_ASSOC: ${{ github.event.pull_request.author_association }}
+          PR_USER: ${{ github.event.pull_request.user.login }}
           PR_MERGED: ${{ github.event.pull_request.merged }}
           PR_BODY: ${{ github.event.pull_request.body }}
           LABEL: ${{ github.event.label.name }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           IS_PR_COMMENT: ${{ github.event.issue.pull_request != null }}
           TOKEN: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_MODE: ${{ github.event.inputs.mode }}
         run: |
           set -euo pipefail
@@ -91,9 +96,19 @@ jobs:
             esac
           }
 
+          # «Хозяин репозитория»: владелец организации (OWNER) либо админ репозитория.
+          # Для репо в организации даже у фактического владельца assoc=MEMBER/CONTRIBUTOR,
+          # поэтому добавлена проверка роли через API.
+          is_owner_or_admin() {
+            local assoc="$1" login="$2" role
+            [ "$assoc" = 'OWNER' ] && return 0
+            role="$(gh api "repos/$REPO/collaborators/$login/permission" --jq .role_name 2>/dev/null || true)"
+            [ "$role" = 'admin' ] || [ "$role" = 'owner' ]
+          }
+
           case "$EVENT" in
             issues)
-              if [ "$ISSUE_ASSOC" = 'OWNER' ] && [ "$LABEL" = "$PROPOSE_LABEL" ]; then
+              if is_owner_or_admin "$ISSUE_ASSOC" "$ISSUE_USER" && [ "$LABEL" = "$PROPOSE_LABEL" ]; then
                 route='propose'
                 reason='owner labeled issue with openspec:propose'
               else
@@ -103,7 +118,7 @@ jobs:
             issue_comment)
               if [ "$IS_PR_COMMENT" = 'true' ]; then
                 reason='comment is on a PR, not an issue'
-              elif [ "$COMMENT_ASSOC" != 'OWNER' ]; then
+              elif ! is_owner_or_admin "$COMMENT_ASSOC" "$COMMENT_USER"; then
                 reason='comment author is not the repo owner (assoc='"$COMMENT_ASSOC"')'
               else
                 sub="$(qoder_sub)"
@@ -116,7 +131,7 @@ jobs:
               fi
               ;;
             pull_request)
-              if [ "$PR_MERGED" = 'true' ] && [ "$PR_ASSOC" = 'OWNER' ]; then
+              if [ "$PR_MERGED" = 'true' ] && is_owner_or_admin "$PR_ASSOC" "$PR_USER"; then
                 if printf '%s' "$PR_BODY" | grep -qE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+"; then
                   route='archive'
                   reason='owner merged a change-linked PR'
