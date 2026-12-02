@@ -239,7 +239,10 @@ fi
 # ── 4. propose: имя чанжа из заголовка issue ─────────────────────────────────
 if group "propose: Resolve change name"; then
   new_sandbox; wf_defaults; setctx github.event_name=issues
-  for t in "Создать в корне текстовый файл|issue-3" \
+  for t in "Создать в корне текстовый файл|sozdat-v-korne-tekstovyy-fayl" \
+           "Щука ёж и шланг|shchuka-ezh-i-shlang" \
+           "Объект «Точка» 7|obekt-tochka-7" \
+           "Массовый спам-тест v2|massovyy-spam-test-v2" \
            "Add Rate Limiting!|add-rate-limiting" \
            "--- ??? !!!|issue-3" \
            "12345|change-12345" \
@@ -254,6 +257,13 @@ if group "propose: Resolve change name"; then
     assert_rc "  rc=0" 0 "$STEP_RC"
     if [ "${#got}" -gt 60 ]; then case_fail "  длина ≤ 60" "change=$got (${#got})"; fi
   done
+
+  # регресс живого прогона issue #4: кириллический заголовок дал пустой slug → чанж
+  # назывался issue-4. Транслитерация обязана давать осмысленное имя.
+  set_issue "$(jq -n '{number:4, title:"Создать в корне текстовый файл", body:"x"}')"
+  run_step propose "Resolve change name"
+  assert_eq "кириллица транслитерируется, а не откатывается в issue-4" \
+    "sozdat-v-korne-tekstovyy-fayl" "$(out change)"
 
   # заголовок с переносом строки и кавычками не должен ломать jq/echo
   set_issue "$(jq -n '{number:3, title:"Make `notes.txt` — v2 plan\n(second line)", body:"y"}')"
@@ -290,23 +300,38 @@ fi
 if group "propose: Commit artifacts or publish questions"; then
   new_sandbox; wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3
 
-  # 6.1 артефактов нет, агент задал вопрос (тот самый живой сценарий)
+  # 6.1 артефактов нет, агент ответил шаблоном шага 1 → ввод задачи потерян (живой issue #4):
+  # это дефект автоматизации, джоб обязан покраснеть, а не постить вопрос хозяину
   agent_stream "$SBX/agent.log" "What change do you want to work on? Describe what you want to build or fix."
   setctx "steps.agent.outputs.output_file=$SBX/agent.log"
   run_step propose "Commit artifacts or publish questions"
-  assert_rc "шаг зелёный без артефактов" 0 "$STEP_RC"
-  assert_out "created=false" created false
-  assert_comment_contains "в issue ушёл настоящий текст вопроса" "What change do you want to work on?"
-  assert_comment_contains "и подсказка, как ответить" "/qoder propose <ваши ответы>"
+  assert_rc "шаблонный вопрос шага 1 красит джоб" 1 "$STEP_RC"
+  assert_contains "в лог ушёл ::error::" "::error::ввод задачи не дошёл" "$STEP_OUT"
+  assert_out "created не выставляется (следующие шаги молчат)" created ''
+  assert_comment_contains "в issue — ⚠️ о дефекте" "Агент не получил ввод задачи"
+  assert_comment_contains "и явная просьба не отвечать" "отвечать в issue не нужно"
   assert_no_call "пуша не было" "git push"
 
-  # 6.2 вопрос не извлёкся (пустой/отсутствующий лог) → заглушка
-  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3 steps.agent.outputs.output_file=
+  # 6.2 настоящий вопрос хозяина — штатный исход: ❓-комментарий, джоб зелёный
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3
+  agent_stream "$SBX/agent-quest.log" "1. Файл создать в корне репозитория или в backend/? 2. Нужен ли перевод строки в конце?"
+  setctx "steps.agent.outputs.output_file=$SBX/agent-quest.log"
+  clear_comments
   run_step propose "Commit artifacts or publish questions"
-  assert_rc "пустой AGENT_OUT не роняет шаг" 0 "$STEP_RC"
-  assert_comment_contains "заглушка на месте" "не создал артефакты"
+  assert_rc "настоящий вопрос не красит джоб" 0 "$STEP_RC"
+  assert_out "created=false" created false
+  assert_comment_contains "вопрос опубликован" "Файл создать в корне репозитория"
+  assert_comment_contains "и подсказка, как ответить" "/qoder propose <ваши ответы>"
 
-  # 6.3 артефакты есть → коммит и пуш ветки
+  # 6.3 вопрос не извлёкся (пустой/отсутствующий лог) → это тоже отказ, а не тишина
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3 steps.agent.outputs.output_file=
+  clear_comments
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "пустой вывод агента красит джоб" 1 "$STEP_RC"
+  assert_contains "и объясняет причину" "не вывел ни текста" "$STEP_OUT"
+  assert_comment_contains "в issue — ⚠️ без просьбы ответить" "не задал вопросов"
+
+  # 6.4 артефакты есть → коммит и пуш ветки
   wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3 steps.agent.outputs.output_file=
   mkdir -p "$REPO_DIR/openspec/changes/issue-3/specs/x"
   printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-3/proposal.md"
@@ -318,7 +343,7 @@ if group "propose: Commit artifacts or publish questions"; then
   assert_remote_branch "ветка улетела в origin" "openspec/issue-3"
   assert_no_comment "комментарий не публикуется"
 
-  # 6.4 ветка уже есть в origin (повторный /qoder propose) →checkout с origin и пуш
+  # 6.5 ветка уже есть в origin (повторный /qoder propose) →checkout с origin и пуш
   wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-again steps.agent.outputs.output_file=
   git -C "$REPO_DIR" push -q origin "main:openspec/issue-again" 2>/dev/null
   mkdir -p "$REPO_DIR/openspec/changes/issue-again"
@@ -327,13 +352,26 @@ if group "propose: Commit artifacts or publish questions"; then
   assert_rc "повторный прогон поверх существующей ветки" 0 "$STEP_RC"
   assert_remote_branch "openspec/issue-again обновлена" "openspec/issue-again"
 
-  # 6.5 каталог чанжа создан, но пустой → PR создавать нечем
+  # 6.6 каталог чанжа создан, но пустой и текста нет → отказ, а не зелёный прогон
   wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-empty steps.agent.outputs.output_file=
   mkdir -p "$REPO_DIR/openspec/changes/issue-empty"
+  clear_comments
   run_step propose "Commit artifacts or publish questions"
-  assert_rc "пустой каталог не роняет шаг" 0 "$STEP_RC"
+  assert_rc "пустой каталог без текста красит джоб" 1 "$STEP_RC"
+  assert_out "created не выставляется" created ''
+  assert_comment_contains "в issue — ⚠️ о разборе прогона" "не задал вопросов"
+  assert_no_call "пустой чанж не улетает в origin" "git push origin openspec/issue-empty"
+
+  # 6.7 каталог пустой, но агент задал настоящий вопрос → штатный ❓-исход
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-empty2
+  agent_stream "$SBX/agent-empty.log" "Уточни, какой именно файл нужен в корне."
+  setctx "steps.agent.outputs.output_file=$SBX/agent-empty.log"
+  mkdir -p "$REPO_DIR/openspec/changes/issue-empty2"
+  clear_comments
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "пустой каталог с вопросом не красит джоб" 0 "$STEP_RC"
   assert_out "created=false (иначе следующий шаг откроет пустой PR)" created false
-  assert_comment_contains "хозяин получает объяснение" "каталог чанжа создан, но пуст"
+  assert_comment_contains "хозяин получает вопрос" "какой именно файл"
   kill_sandbox
 fi
 
@@ -438,6 +476,27 @@ if group "command: контекст, commit и вопросы"; then
   assert_comment_contains "вопрос опубликован дословно" "Какой формат файла нужен?"
   assert_comment_contains "и подсказка команды" "/qoder update <ваши ответы>"
 
+  # тот же класс дефектов, что и в propose: шаблонный вопрос и пустой вывод красят джоб
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=update
+  agent_stream "$SBX/agent-template.log" "What change do you want to work on? Describe what you want to build or fix."
+  setctx "steps.agentUpdate.outputs.output_file || steps.agentApply.outputs.output_file=$SBX/agent-template.log"
+  clear_comments
+  run_step command "Commit changes or publish questions"
+  assert_rc "шаблонный вопрос в update красит джоб" 1 "$STEP_RC"
+  assert_comment_contains "в issue — ⚠️ о потере ввода" "Агент не получил ввод задачи"
+  assert_no_call "пуша с пустым коммитом не было" "git push origin HEAD:openspec/issue-3"
+
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=apply
+  setctx 'steps.agentUpdate.outputs.output_file || steps.agentApply.outputs.output_file='
+  clear_comments
+  run_step command "Commit changes or publish questions"
+  assert_rc "пустой вывод в apply красит джоб" 1 "$STEP_RC"
+  assert_contains "и объясняет причину" "не внёс изменений и не задал вопросов" "$STEP_OUT"
+
   # изменения есть → коммит и пуш в head-ветку PR
   wf_defaults
   setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
@@ -502,8 +561,20 @@ OpenSpec-Change: issue-3"
   wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs_change= steps.ctx.outputs.change=issue-3 \
     github.event.pull_request.base.ref=main
   run_step archive "Commit archive to main"
-  assert_rc "без изменений шаг не падает" 0 "$STEP_RC"
-  assert_contains "и честно рапортует" "Nothing to archive." "$STEP_OUT"
+  assert_rc "чанжа уже нет, изменений нет — шаг не падает" 0 "$STEP_RC"
+  assert_contains "и честно рапортует" "чанжа issue-3 уже нет" "$STEP_OUT"
+
+  # каталог чанжа на месте, а изменений нет = агент не выполнил архивирование: тихий
+  # зелёный прогон здесь маскировал бы несработанную команду
+  wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs.change=issue-still \
+    github.event.pull_request.base.ref=main
+  mkdir -p "$REPO_DIR/openspec/changes/issue-still"
+  printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-still/proposal.md"
+  git -C "$REPO_DIR" add -A >/dev/null && git -C "$REPO_DIR" commit -qm seed-still
+  git -C "$REPO_DIR" push -q origin main
+  run_step archive "Commit archive to main"
+  assert_rc "неархивированный чанж красит шаг" 1 "$STEP_RC"
+  assert_contains "и объясняет причину" "не заархивирован" "$STEP_OUT"
   kill_sandbox
 fi
 
@@ -548,24 +619,55 @@ if group "промпты агента"; then
   }
 
   p_propose="$(render "$WORK_DIR/propose"/06__run-qoder-agent-propose.with)"
-  assert_contains "propose: команда с заголовком issue" "/opsx:propose Создать в корне текстовый файл" "$p_propose"
+  assert_contains "propose: заголовок issue в промпте" "Создать в корне текстовый файл" "$p_propose"
   assert_contains "propose: имя чанжа названо" "Имя чанжа (используй дословно): issue-3" "$p_propose"
+  assert_contains "propose: файл команды подключён явно" ".qoder/commands/opsx/propose.md" "$p_propose"
   assert_contains "propose: контекст issue встроен" "## Тело issue:" "$p_propose"
   assert_contains "propose: ветка прояснения закрыта" "clarify material ambiguity" "$p_propose"
   assert_not_contains "propose: не осталось необработанных подстановок" '${{' "$p_propose"
+
+  # Регресс живого прогона issue #3/#4: qodercli 0.1.18 не доносит аргументы слэш-команды
+  # до модели, поэтому промпт обязан быть самодостаточным текстом, а не вызовом /opsx:*.
+  prompt_body() { # $1 — .with агент-шага: тело `prompt: |` без ведущего отступа
+    render "$1" | awk '/^prompt: *\|/ {f=1; next} f' | sed -E 's/^  //'
+  }
+  for j in "propose/06__run-qoder-agent-propose" "command/07__run-qoder-agent-update" \
+           "command/08__run-qoder-agent-apply" "archive/05__run-qoder-agent-archive"; do
+    first="$(prompt_body "$WORK_DIR/$j.with" | awk 'NF {print; exit}')"
+    case "$first" in
+      /*) case_fail "$j: промпт не начинается со слэш-команды" "первая строка: $first" ;;
+      *) case_pass "$j: промпт не начинается со слэш-команды" ;;
+    esac
+    assert_contains "$j: workflow-файл команды назван в промпте" \
+      ".qoder/commands/opsx/" "$(prompt_body "$WORK_DIR/$j.with")"
+  done
 
   p_update="$(render "$WORK_DIR/command"/07__run-qoder-agent-update.with)"
   assert_contains "update: замечание хозяина в промпте" "/qoder update переделай приёмку" "$p_update"
   assert_contains "update: тред комментариев в промпте" "переделай приёмку" "$p_update"
   p_apply="$(render "$WORK_DIR/command"/08__run-qoder-agent-apply.with)"
-  assert_contains "apply: имя чанжа в промпте" "/opsx:apply Change issue-3" "$p_apply"
+  assert_contains "apply: имя чанжа в промпте" "Change name: issue-3" "$p_apply"
   p_archive="$(render "$WORK_DIR/archive"/05__run-qoder-agent-archive.with)"
-  assert_contains "archive: чанж из маркера" "/opsx:archive Change" "$p_archive"
+  assert_contains "archive: чанж из маркера" "openspec/changes/issue-3/" "$p_archive"
   for j in "propose/06__run-qoder-agent-propose" "command/07__run-qoder-agent-update" \
            "command/08__run-qoder-agent-apply" "archive/05__run-qoder-agent-archive"; do
     assert_contains "$j: вызов с --yolo (без него headless висит на подтверждении)" \
       "--yolo" "$(render "$WORK_DIR/$j.with")"
   done
+
+  # Tripwire: детект потерянного ввода привязан к живой фразе из файла команды. Если OpenSpec
+  # перезапишет propose.md и фраза уйдёт, guard в воркфлоу станет слепым.
+  lost_re="$(awk -F'\t' '$1=="LOST_INPUT_RE" {print $2; exit}' "$WORK_DIR/GLOBAL.env")"
+  assert_contains "LOST_INPUT_RE доходит до шагов" "change do you want to work on" "$lost_re"
+  assert_file_contains "фраза из регулярки есть в команде propose" \
+    "What change do you want to work on?" "$REPO_ROOT/.qoder/commands/opsx/propose.md"
+  # главное: регулярка обязана срабатывать именно на эту цитату, иначе guard всегда молчит
+  if printf '%s' "What change do you want to work on? Describe what you want to build or fix." \
+       | grep -qE "$lost_re"; then
+    case_pass "регулярка ловит шаблонную фразу из команды"
+  else
+    case_fail "регулярка ловит шаблонную фразу из команды" "RE=[$lost_re]"
+  fi
   kill_sandbox
 fi
 

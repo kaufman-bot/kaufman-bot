@@ -3,8 +3,8 @@
 #
 # Зачем: зелёный прогон на актуальном воркфлоу не доказывает, что тесты что-то
 # проверяют. Здесь каждый из ранее найденных дефектов возвращается по одному
-# (mawk/gh/marker), и суита обязана на него упасть. Мутант, который суита не
-# поймала, = слепая зона тестов (равно «ложно-зелёный» пайплайн).
+# (mawk/gh/marker/потеря ввода агента), и суита обязана на него упасть.
+# Мутант, который суита не поймала, = слепая зона тестов (равно «ложно-зелёный» пайплайн).
 #
 # Запуск: bash tests/openspec-qoder/mutation-check.sh
 # Выход: 0 — базовый воркфлоу зелёный и все мутанты убиты; иначе 1.
@@ -45,6 +45,31 @@ add_mut 'маркер чанжа распакован awk по пробелу (�
 add_mut 'второй output пишется с > вместо >> (затирает предыдущий ключ)' \
   "${IND}echo \"title=\$title\" >> \"\$GITHUB_OUTPUT\"" \
   "${IND}echo \"title=\$title\" > \"\$GITHUB_OUTPUT\""
+
+# ── мутации регресса issue #3/#4 (потеря ввода агента) ───────────────────────
+add_mut 'slug собирается без транслитерации (кириллица → issue-N)' \
+  "${IND}slug=\"\$(printf '%s' \"\$title\" | translit | tr '[:upper:]' '[:lower:]' \\" \
+  "${IND}slug=\"\$(printf '%s' \"\$title\" | tr '[:upper:]' '[:lower:]' \\"
+
+add_mut 'промпт propose снова начинается со слэш-команды' \
+  "${IND}Задача: подготовить OpenSpec-предложение (propose) по GitHub issue #\${{ github.event.issue.number }}: «\${{ steps.meta.outputs.title }}»." \
+  "${IND}/opsx:propose \${{ steps.meta.outputs.title }} (GitHub issue #\${{ github.event.issue.number }})"
+
+add_mut 'guard потерянного ввода отключён (шаблонный вопрос уходит хозяину)' \
+  "${IND}  if printf '%s' \"\$qtext\" | grep -qE \"\$LOST_INPUT_RE\"; then
+${IND}    # qtext в аннотацию не подставляем: переводы строки ломают синтаксис ::error::" \
+  "${IND}  if false; then
+${IND}    # qtext в аннотацию не подставляем: переводы строки ломают синтаксис ::error::"
+
+add_mut 'константа LOST_INPUT_RE изъята из env воркфлоу' \
+  "  LOST_INPUT_RE: 'What (specific )?change do you want to work on|Describe what you want to build or fix|[Ww]hich change (do you|shall|should)'" \
+  "  # LOST_INPUT_RE: удалена (мутант)"
+
+add_mut 'guard в command-джобе отключён (вопрос "какой чанж" уходит как штатный исход)' \
+  "${IND}  if printf '%s' \"\$qtext\" | grep -qE \"\$LOST_INPUT_RE\"; then
+${IND}    echo \"::error::ввод задачи не дошёл до агента: ответ шаблоном шага прояснения команды opsx\"" \
+  "${IND}  if false; then
+${IND}    echo \"::error::ввод задачи не дошёл до агента: ответ шаблоном шага прояснения команды opsx\""
 
 # ── Прогон суиты с подменённым воркфлоу ─────────────────────────────────────
 run_suite() { # <файл-воркфлоу> <лог>
