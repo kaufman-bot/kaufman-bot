@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Двойник openspec CLI: как и положено, отсутствует, пока npm i -g его не поставил
+# (мок npm кладёт бинарник в $MOCK_STATE/bin). Иначе exit 127 — ровно то, что
+# увидит раннер при непрокинутом PATH.
+set -uo pipefail
+printf 'openspec %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+if [ ! -x "${MOCK_STATE:-/nonexistent}/bin/openspec" ]; then
+  printf 'bash: openspec: command not found\n' >&2
+  exit 127
+fi
+case "${1-}" in
+  --version|-V) printf '%s\n' "${OPENSPEC_VERSION:-1.16.0-mock}" ;;
+  *) printf 'mock openspec: %s\n' "$*" ;;
+esac

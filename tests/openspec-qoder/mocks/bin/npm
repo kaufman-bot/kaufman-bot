@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Двойник npm: `npm i -g <pkg>@<ver>` не ставит пакет из сети, а создаёт в
+# $MOCK_STATE/bin исполняемый стаб с запрашиваемой версией.
+set -uo pipefail
+printf 'npm %s\n' "$*" >> "${CALLS_LOG:?}"
+BIN="${MOCK_STATE:?}/bin"
+mkdir -p "$BIN"
+case "${1-}" in
+  i|install|add|ci)
+    shift
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        # служебные флаги просто пропускаем: shift в конце цикла уже делает шаг
+        -g|--global|--no-fund|--no-audit|--silent) : ;;
+        *openspec*)
+          v="${1##*@}"
+          printf '#!/usr/bin/env bash\necho "%s"\n' "$v" > "$BIN/openspec"
+          chmod +x "$BIN/openspec"
+          printf 'added 1 package in 0.1s (mock)\n'
+          ;;
+        *) printf 'mock npm: пропущен пакет %s\n' "$1" >&2 ;;
+      esac
+      shift
+    done
+    ;;
+  --version|-v) printf '10.8.2-mock\n' ;;
+  *) printf 'mock npm: аргументы не смоделированы: %s\n' "$*" >&2; exit 0 ;;
+esac

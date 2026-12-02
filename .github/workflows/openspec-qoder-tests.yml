@@ -1,0 +1,57 @@
+name: Workflow Tests (openspec-qoder)
+
+# Страховка для .github/workflows/openspec-qoder.yml: bash-логика шагов исполняется локально
+# против двойников gh/npm (без сети, без агента и без расхода Qoder-кредитов),
+# плюс статические проверки флагов gh, ссылок steps./needs./inputs. и мутационная самопроверка.
+# Запускается на PR, затрагивающих воркфлоу или тестовый контур, и на push в main.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/openspec-qoder.yml
+      - .github/workflows/openspec-qoder-tests.yml
+      - tests/openspec-qoder/**
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/openspec-qoder.yml
+      - .github/workflows/openspec-qoder-tests.yml
+      - tests/openspec-qoder/**
+  workflow_dispatch:
+
+concurrency:
+  group: workflow-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+# Тесты ничего не пишут в репозиторий и не вызывают агент: только чтение.
+permissions:
+  contents: read
+
+jobs:
+  bash-logic:
+    name: Bash-логика воркфлоу (mocks + statics)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # jq/gh/git/awk входят в образ ubuntu-latest; явная проверка даёт понятный
+      # отказ вместо молча пропущенных групп тестов.
+      - name: Check tooling
+        run: |
+          set -euo pipefail
+          for t in git jq awk sed gh python3; do
+            command -v "$t" >/dev/null || { echo "не хватает $t" >&2; exit 1; }
+          done
+          gh --version | head -1
+
+      - name: Run bash suite
+        run: bash tests/openspec-qoder/run-tests.sh
+
+      - name: Mutation check (тесты не вакуумные)
+        run: bash tests/openspec-qoder/mutation-check.sh
+
+      - name: actionlint
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$GITHUB_WORKSPACE":/work:ro -w /work \
+            rhysd/actionlint:1.7.12 -color .github/workflows/openspec-qoder.yml

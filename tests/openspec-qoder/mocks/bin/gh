@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+# Тестовый двойник GitHub CLI (см. tests/openspec-qoder/run-tests.sh).
+#
+# Задачи:
+#   1. не ходить в сеть и не жечь кредиты;
+#   2. отвечать фикстурами из $MOCK_STATE (issue, комментарии, PR, роль коллаборатора);
+#   3. писать каждый вызов в $CALLS_LOG, а опубликованные комментарии — в comments_posted.txt;
+#   4. ПАДАТЬ на флаге, которого нет у настоящей gh: разрешённые флаги берутся из
+#      `gh <cmd> --help` (keystore-файлы flags_*.txt), поэтому выдуманный
+#      `gh pr view --head ...` тонет ровно так, как на раннере;
+#   5. уважать --json: поля, которые шаг не запросил, недоступны в --jq
+#      (ловит «забыл добавить поле в --json»).
+set -uo pipefail
+
+LOG="${CALLS_LOG:?CALLS_LOG не задан}"
+ST="${MOCK_STATE:?MOCK_STATE не задан}"
+printf 'gh %s\n' "$*" >> "$LOG"
+
+die() { printf 'gh: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+TOP1="${1-}"
+TOP2="${2-}"
+CMD=''
+PRSUB=''
+case "$TOP1" in
+  api) CMD=api; shift ;;
+  pr)
+    CMD=pr
+    case "$TOP2" in
+      list|view|create|comment|merge|close|reopen|edit|ready|checks|diff|status|review) PRSUB="$TOP2"; shift 2 ;;
+      *) shift ;;
+    esac
+    ;;
+  --version|version) CMD=version; shift ;;
+  '') CMD=none ;;
+  *) CMD=other; shift ;;
+esac
+EXTRA=()
+POSITIONAL=()
+JQ=''
+JSON_FIELDS=''
+REPO=''
+METHOD='GET'
+FIELDS=()
+HEAD=''
+STATE='open'
+TITLE=''
+BODY=''
+BODY_FILE=''
+BASE=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -X|--method) METHOD="${2-}"; shift 2 ;;
+    -f|--field|-F|--raw-field) FIELDS+=("${2-}"); shift 2 ;;
+    -H|--header) shift 2 ;;
+    --input|--cache) shift 2 ;;
+    --paginate) shift ;;
+    -q|--jq) JQ="${2-}"; shift 2 ;;
+    --json) JSON_FIELDS="${2-}"; shift 2 ;;
+    -R|--repo) REPO="${2-}"; shift 2 ;;
+    -t|--template) shift 2 ;;
+    -w|--web) shift ;;
+    --head)
+      # --head есть у `gh pr list` и `gh pr create`; у `gh pr view` такого флага нет
+      if [ "$CMD" = pr ] && [ "${PRSUB:-}" != view ]; then HEAD="${2-}"; shift 2; else EXTRA+=("$1"); shift; fi
+      ;;
+    -s|--state) STATE="${2-}"; shift 2 ;;
+    -L|--limit) shift 2 ;;
+    --title) TITLE="${2-}"; shift 2 ;;
+    --body) BODY="${2-}"; shift 2 ;;
+    --body-file) BODY_FILE="${2-}"; shift 2 ;;
+    -B|--base) BASE="${2-}"; shift 2 ;;
+    --help|-h) shift ;;
+    --) shift; while [ $# -gt 0 ]; do POSITIONAL+=("$1"); shift; done ;;
+    -*) EXTRA+=("$1"); shift ;;
+    *) POSITIONAL+=("$1"); shift ;;
+  esac
+done
+
+# Неизвестный mock-парсеру флаг: если его нет и в реальной справке gh — это баг шага.
+check_flags() {
+  local allow="$ST/flags_$1.txt" a
+  shift
+  [ "${#EXTRA[@]}" -gt 0 ] || return 0
+  [ -s "$allow" ] || { printf 'mock-gh: предупреждение: нет %s, флаги не проверены\n' "$allow" >&2; return 0; }
+  for a in "${EXTRA[@]}"; do
+    a="${a%%=*}"
+    grep -qxF -- "$a" "$allow" || die "unknown flag: $a" 2
+  done
+}
+
+# gh печатает --json-поля по списку --json, а --jq рендерит в raw и null как пустую строку
+project() {
+  if [ -n "$JSON_FIELDS" ]; then
+    jq --arg f "$JSON_FIELDS" '[ .[] | with_entries(select(.key as $k | ($f | split(",")) | index($k))) ]'
+  else
+    cat
+  fi
+}
+
+emit() {
+  # gh рендерит результат --jq в raw-режиме, а null — пустой строкой
+  if [ -n "$JQ" ]; then jq -r "$JQ" | awk '{ print ($0 == "null" ? "" : $0) }'; else cat; fi
+}
+
+# то же для одного объекта (gh pr view --json ...)
+project_one() {
+  if [ -n "$JSON_FIELDS" ]; then
+    jq --arg f "$JSON_FIELDS" 'with_entries(select(.key as $k | ($f | split(",")) | index($k)))'
+  else
+    cat
+  fi
+}
+
+read_state() {
+  [ -f "$ST/$1" ] || die "нет фикстуры $1" 23
+  cat "$ST/$1"
+}
+
+case "$CMD" in
+  # ── gh api ──────────────────────────────────────────────────────────────────
+  api)
+    check_flags api
+    ep="${POSITIONAL[0]-}"
+    [ -n "$ep" ] || die "missing endpoint" 2
+    case "$METHOD" in
+      POST|PUT|PATCH|DELETE)
+        case "$ep" in
+          */comments)
+            {
+              printf '=== POST %s\n' "$ep"
+              for f in ${FIELDS[@]+"${FIELDS[@]}"}; do
+                case "$f" in body=*) printf '%s\n' "${f#body=}" ;; esac
+              done
+              printf '\n'
+            } >> "$ST/comments_posted.txt"
+            printf '{"html_url":"https://github.example/comment"}\n'
+            ;;
+          *) printf '{"ok":true}\n' ;;
+        esac
+        exit 0
+        ;;
+    esac
+    case "$ep" in
+      repos/*/issues/[0-9]*/comments) read_state comments.json | project | emit ;;
+      repos/*/issues/[0-9]*) read_state issue.json | emit ;;
+      repos/*/collaborators/*/permission)
+        role="$(read_state role.txt | tr -d '\n')"
+        case "$role" in
+          404) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
+          *) printf '{"role_name":"%s","user":{"login":"u"}}\n' "$role" | emit ;;
+        esac
+        ;;
+      *) die "нет фикстуры для GET $ep" 22 ;;
+    esac
+    exit 0
+    ;;
+
+  # ── gh pr … ─────────────────────────────────────────────────────────────────
+  pr)
+    case "$PRSUB" in
+      list)
+        check_flags pr_list
+        jq --arg head "$HEAD" --arg state "$STATE" '
+          [ .[]
+            | select($head == "" or .headRefName == $head)
+            | select($state == "all" or .state == $state) ]' "$ST/prs.json" | project | emit
+        ;;
+      view)
+        check_flags pr_view
+        arg="${POSITIONAL[0]-}"
+        if [ -n "$arg" ] && printf '%s' "$arg" | grep -qE '^[0-9]+$'; then
+          out="$(jq --argjson n "$arg" '[ .[] | select(.number == $n) ] | .[0] // empty' "$ST/prs.json")"
+        elif [ -n "$arg" ]; then
+          out="$(jq --arg h "$arg" '[ .[] | select(.headRefName == $h) ] | .[0] // empty' "$ST/prs.json")"
+        else
+          die "pull request not found (нет аргумента: gh pr view принимает номер/URL/ветку, но не --head)" 1
+        fi
+        [ -n "$out" ] && [ "$out" != "null" ] || die "no pull requests found for '$arg'" 1
+        printf '%s\n' "$out" | project_one | emit
+        ;;
+      create)
+        check_flags pr_create
+        [ -n "$BODY_FILE" ] && BODY="$(cat "$BODY_FILE")"
+        n=$(( $(jq 'length' "$ST/prs.json") + 1 ))
+        url="https://github.example/pull/$n"
+        jq --argjson number "$n" --arg head "$HEAD" --arg base "$BASE" --arg body "$BODY" \
+           --arg title "$TITLE" --arg url "$url" \
+           '. + [{number: $number, headRefName: $head, baseRefName: $base, title: $title,
+                  body: $body, state: "open", url: $url}]' "$ST/prs.json" > "$ST/prs.json.new" \
+          && mv "$ST/prs.json.new" "$ST/prs.json"
+        printf '%s\n' "$url"
+        ;;
+      comment)
+        printf '=== PR comment\n%s\n\n' "${POSITIONAL[1]-}" >> "$ST/comments_posted.txt"
+        printf '{"html_url":"https://github.example/pr-comment"}\n'
+        ;;
+      *) printf '{"ok":true}\n' ;;
+    esac
+    exit 0
+    ;;
+
+  --version|version) printf 'gh version 2.90.0-mock\n' ;;
+  none) die "нет подкоманды" 2 ;;
+  *) printf '{"ok":true}\n' ;;
+esac

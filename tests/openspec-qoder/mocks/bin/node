@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+set -uo pipefail
+printf 'node %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+case "${1-}" in
+  --version|-v) printf 'v20.19.0-mock\n' ;;
+  *) exec command -v node >/dev/null 2>&1 && command node "$@" ;;
+esac

@@ -13,6 +13,8 @@ name: OpenSpec Qoder Automation
 # пройденным (иначе модель уходит в вопрос вместо артефактов), .qoder/commands копируется
 # в $HOME/.qoder перед запуском агента.
 # Полный цикл и настройка: docs/openspec-github-actions.md
+# Bash-логика шагов покрыта локальным контуром: tests/openspec-qoder/run-tests.sh
+# (двойники gh/npm, без сети и без вызова агента); CI: openspec-qoder-tests.yml
 on:
   issues:
     types: [labeled]
@@ -90,16 +92,19 @@ jobs:
           route=''
           reason='no matching OpenSpec command'
 
-          # Подкоманда /qoder в начале тела комментария (с учётом кавычек).
+          # Подкоманда /qoder разбирается по токенам, а не case-паттерном: в POSIX-глобе
+          # `+` не является квантификатором, и `/qoder[[:space:]]+propose*` требовало бы
+          # литеральный плюс после пробела (живой прогон: route='<none>', parsed=unknown).
           qoder_sub() {
-            local b
-            b="$(printf '%s' "$COMMENT_BODY" | sed -E 's/^[[:space:]]*//')"
-            case "$b" in
-              /qoder[[:space:]]+propose*) echo propose ;;
-              /qoder[[:space:]]+update*) echo update ;;
-              /qoder[[:space:]]+apply*) echo apply ;;
-              /qoder*) echo unknown ;;
-              *) echo none ;;
+            local cmd sub
+            cmd="$(printf '%s\n' "$COMMENT_BODY" | awk 'NF {print $1; exit}')"
+            sub="$(printf '%s\n' "$COMMENT_BODY" | awk 'NF {print $2; exit}')"
+            [ "$cmd" = '/qoder' ] || { echo none; return; }
+            case "$sub" in
+              propose) echo propose ;;
+              update) echo update ;;
+              apply) echo apply ;;
+              *) echo unknown ;;
             esac
           }
 
@@ -208,7 +213,9 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          title="$(gh api "repos/$REPO/issues/$ISSUE" --jq .title)"
+          # tr разворачивает переводы строки в пробелы; $(...) срезает только \n,
+          # поэтому завершающий пробел и двойные пробелы убираем sed'ом.
+          title="$(gh api "repos/$REPO/issues/$ISSUE" --jq .title | tr '\n\r\t' '   ' | sed -E 's/ {2,}/ /g; s/^ +//; s/ +$//')"
           slug="$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]' \
                   | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//; s/-+/-/g' | cut -c1-60 | sed -E 's/-+$//')"
           [ -n "$slug" ] || slug="issue-$ISSUE"
@@ -274,16 +281,21 @@ jobs:
           AGENT_OUT: ${{ steps.agent.outputs.output_file }}
         run: |
           set -euo pipefail
-          if [ ! -d "openspec/changes/$CHANGE" ]; then
+          # Вопрос хозяину = штатный исход: комментарий в issue вместо PR.
+          ask_owner() { # $1 — заглушка, если агент не вывел ни одного текста
+            local qtext qbody
             qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
-            [ -n "$qtext" ] || qtext='(агент не создал артефакты и не задал вопросов — проверь лог прогона)'
+            [ -n "$qtext" ] || qtext="$1"
             # shellcheck disable=SC2016  # backticks в тексте комментария — literal, не экспансия
             qbody="$(printf '❓ **Агенту нужен ответ хозяина** (чанж `%s` не создан):\n\n%s\n\n---\nОтветьте комментарием `/qoder propose <ваши ответы>` — цикл продолжится с учётом ответов.\n' "$CHANGE" "$qtext")"
             gh api -X POST "repos/$REPO/issues/$ISSUE/comments" -f body="$qbody"
             echo "created=false" >> "$GITHUB_OUTPUT"
+          }
+
+          if [ ! -d "openspec/changes/$CHANGE" ]; then
+            ask_owner '(агент не создал артефакты и не задал вопросов — проверь лог прогона)'
             exit 0
           fi
-          echo "created=true" >> "$GITHUB_OUTPUT"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           if git ls-remote --exit-code --heads origin "openspec/$CHANGE" >/dev/null 2>&1; then
@@ -292,7 +304,12 @@ jobs:
             git checkout -b "openspec/$CHANGE"
           fi
           git add -A "openspec/changes/$CHANGE"
-          if git diff --cached --quiet; then echo "No artifact changes to commit."; exit 0; fi
+          if git diff --cached --quiet; then
+            # каталог есть, но коммитить нечего: PR открывать не за чем, иначе шаг PR упадёт на пустой ветке
+            ask_owner '(каталог чанжа создан, но пуст — артефакты не записаны, коммитить нечего)'
+            exit 0
+          fi
+          echo "created=true" >> "$GITHUB_OUTPUT"
           git commit -m "docs(openspec): propose $CHANGE (issue #${ISSUE}) [skip ci]"
           git push origin "openspec/$CHANGE"
 
@@ -323,8 +340,15 @@ jobs:
           ISSUE: ${{ github.event.issue.number }}
           CHANGE: ${{ steps.meta.outputs.change }}
         run: |
+          set -euo pipefail
+          # gh pr view не принимает --head: ветка передаётся позиционным аргументом.
+          # Ошибка чтения не должна превращать зелёный прогон в комментарий со пустой ссылкой.
+          if ! pr_url="$(gh pr view --repo "$REPO" "openspec/$CHANGE" --json url --jq .url)" || [ -z "$pr_url" ]; then
+            echo "::warning::не удалось получить ссылку на PR для openspec/$CHANGE"
+            pr_url="ветка openspec/$CHANGE (ссылка недоступна)"
+          fi
           gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
-            -f body="🤖 OpenSpec propose готов: чанж \`$CHANGE\`, PR: $(gh pr view --repo "$REPO" --head "openspec/$CHANGE" --json url --jq .url)"
+            -f body="🤖 OpenSpec propose готов: чанж \`$CHANGE\`, PR: $pr_url"
 
   # ── command: /qoder update|apply в комментарии issue ─────────────────────────
   command:
@@ -349,7 +373,8 @@ jobs:
           fi
           number="$(jq -r .number <<<"$json")"
           head="$(jq -r .headRefName <<<"$json")"
-          change="$(jq -r .body <<<"$json" | grep -oE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | awk '{print $2}' | head -1)"
+          # маркер мог быть записан и без пробела после двоеточия — берём хвост, а не $2 у awk
+          change="$(jq -r .body <<<"$json" | grep -oE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | head -1 | sed -E 's/^[^:]+:[[:space:]]*//' || true)"
           {
             echo "found=true"
             echo "pr=$number"
@@ -460,7 +485,10 @@ jobs:
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -A openspec backend frontend docs README.md
+          # pathspec, которого нет в репо, валит `git add` — добавляем только существующие директории
+          paths=()
+          for p in openspec backend frontend docs README.md; do [ -e "$p" ] && paths+=("$p"); done
+          git add -A -- "${paths[@]}"
           if git diff --cached --quiet; then
             qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
             [ -n "$qtext" ] || qtext='(агент не внёс изменений и не задал вопросов — проверь лог прогона)'
@@ -483,8 +511,13 @@ jobs:
           ROUTE: ${{ needs.preflight.outputs.route }}
           PR: ${{ steps.ctx.outputs.pr }}
         run: |
+          set -euo pipefail
+          if ! pr_num="$(gh pr view "$PR" --repo "$REPO" --json number --jq .number)" || [ -z "$pr_num" ]; then
+            echo "::warning::PR #$PR не читается через gh pr view — публикуем номер из контекста"
+            pr_num="$PR"
+          fi
           gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
-            -f body="🤖 \`/qoder $ROUTE\` выполнено. Изменения в PR #$(gh pr view "$PR" --repo "$REPO" --json number --jq .number)."
+            -f body="🤖 \`/qoder $ROUTE\` выполнено. Изменения в PR #$pr_num."
 
   # ── archive: связанный PR влит в main → архив чанжа прямым коммитом ───────────
   archive:
@@ -500,7 +533,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           set -euo pipefail
-          change="$(printf '%s' "$PR_BODY" | grep -oE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | awk '{print $2}' | head -1)"
+          change="$(printf '%s' "$PR_BODY" | grep -oE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | head -1 | sed -E 's/^[^:]+:[[:space:]]*//' || true)"
           if [ -z "$change" ]; then echo "::error::no OpenSpec-Change marker in PR body"; exit 1; fi
           echo "change=$change" >> "$GITHUB_OUTPUT"
           echo "Archiving change: $change"

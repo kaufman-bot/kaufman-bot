@@ -1,0 +1,876 @@
+#!/usr/bin/env bash
+# Тесты bash-логики .github/workflows/openspec-qoder.yml.
+#
+# Харнесс вытаскивает run:-блоки прямо из YAML (extract-steps.sh) и исполняет их
+# в песочнице: локальный git-remote вместо origin, HOME-песочница, двойники gh/npm
+# (mocks/bin). Сеть и кредиты не тратятся: агент не вызывается, вместо его лога
+# подставляется stream-json-фикстура.
+#
+#   usage: tests/openspec-qoder/run-tests.sh [--filter <подстрока группы>] [--keep]
+#
+# Покрывается всё, что шаг делает в shell: маршрутизация /qoder, owner-gate,
+# derivation change-имени, сборка контекста issue, извлечение вопросов из stream-json,
+# commit/push, публикация комментариев, маркер OpenSpec-Change, а также статическая
+# проверка флагов gh по реальной справке CLI.
+set -uo pipefail
+
+FILTER=''
+KEEP=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --filter) FILTER="${2-}"; shift 2 ;;
+    --keep) KEEP=1; shift ;;
+    -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+    *) echo "неизвестный аргумент: $1" >&2; exit 2 ;;
+  esac
+done
+
+# реальные бинарники фиксируем до подмены PATH двойниками
+REAL_GH="$(command -v gh || true)"
+REAL_GIT="$(command -v git || true)"
+REAL_JQ="$(command -v jq || true)"
+for t in git jq awk sed; do command -v "$t" > /dev/null || { echo "нужен $t в PATH" >&2; exit 2; }; done
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# реальный HOME пригодится после песочниц: gh отказывается читать --help, если HOME
+# указывает в удалённый каталог, и линтер молча решит, что подкоманды не существует
+REAL_HOME="$HOME"
+BASE_TMP="${TMPDIR:-$ROOT/tmp}"
+mkdir -p "$BASE_TMP"
+RUN_TMP="$(mktemp -d "$BASE_TMP/oqrun.XXXXXX")"
+export WORK_DIR="$RUN_TMP/steps" TMPDIR="$RUN_TMP"
+export CTX_DIR="$RUN_TMP/ctx" SET_EXPRS="$RUN_TMP/set-exprs.txt"
+mkdir -p "$WORK_DIR" "$CTX_DIR"
+: > "$SET_EXPRS"; : > "$WORK_DIR/covered.txt"
+
+cleanup() {
+  if [ "$KEEP" = 1 ]; then echo "песочница сохранена: $RUN_TMP"; else rm -rf "$RUN_TMP"; fi
+}
+trap cleanup EXIT
+bash "$ROOT/tests/openspec-qoder/extract-steps.sh" "${WF_FILE:-$ROOT/.github/workflows/openspec-qoder.yml}" "$WORK_DIR" \
+  || { echo "экстрактор упал" >&2; exit 2; }
+# shellcheck source=lib.sh
+. "$ROOT/tests/openspec-qoder/lib.sh"
+
+# справочники флагов gh — один раз, до появления двойников в PATH
+build_gh_flag_lists() {
+  [ -n "$REAL_GH" ] || { echo "gh не найден: проверка флагов будет пропущена" >&2; return 0; }
+  local pair key sub
+  for pair in "api:api" "pr_list:pr list" "pr_view:pr view" "pr_create:pr create"; do
+    key="${pair%%:*}"; sub="${pair#*:}"
+    "$REAL_GH" $sub --help 2>/dev/null | grep -oE -- '--[a-z][a-z0-9-]*' | sort -u > "$WORK_DIR/flags_$key.txt"
+  done
+}
+build_gh_flag_lists
+
+group() { GROUP="$1"; [ -z "$FILTER" ] || case "$GROUP" in *"$FILTER"*) : ;; *) return 1 ;; esac; hdr "$GROUP"; return 0; }
+
+setctx() {
+  local kv
+  while [ $# -gt 0 ]; do
+    kv="$1"
+    case "$kv" in *=*) ctxset "${kv%%=*}" "${kv#*=}" ;; esac
+    shift
+  done
+}
+
+wf_defaults() {
+  ctx_reset
+  setctx \
+    github.repository=kaufman-bot/kaufman-bot \
+    github.event.action=labeled \
+    secrets.GITHUB_TOKEN=ghs_test \
+    secrets.QODER_PERSONAL_ACCESS_TOKEN=qpat_test \
+    github.event.repository.default_branch=main \
+    github.event.issue.number=3 \
+    env.QODERCLI_VERSION=0.1.18 \
+    env.QODER_MODEL=efficient \
+    "github.event.inputs.model || 'efficient'"=efficient
+}
+
+# ── 1. маршрутизация и owner-gate (preflight / Evaluate gate) ─────────────────
+if group "preflight: маршрутизация и owner-gate"; then
+  new_sandbox; wf_defaults
+
+  wf_defaults; setctx github.event_name=issues github.event.issue.author_association=OWNER \
+    github.event.label.name=openspec:propose
+  run_step preflight "Evaluate gate"
+  assert_out "лейбл хозяина → route=propose" route propose
+
+  wf_defaults; setctx github.event_name=issues github.event.issue.author_association=MEMBER \
+    github.event.issue.user.login=owner github.event.label.name=openspec:propose
+  run_step preflight "Evaluate gate"
+  assert_out "MEMBER + роль admin в репо → propose (в организации у владельца не OWNER-ассоциация)" route propose
+
+  wf_defaults; setctx github.event_name=issues github.event.issue.author_association=CONTRIBUTOR \
+    github.event.issue.user.login=stranger github.event.label.name=openspec:propose
+  set_role 404
+  run_step preflight "Evaluate gate"
+  assert_out "чужой лейбл без прав → пусто" route ''
+
+  wf_defaults; setctx github.event_name=issues github.event.issue.author_association=OWNER \
+    github.event.label.name=bug
+  run_step preflight "Evaluate gate"
+  assert_out "не тот лейбл → пусто" route ''
+
+  wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=OWNER \
+    github.event.comment.user.login=owner "github.event.comment.body=/qoder propose новый чанж"
+  ctxset 'github.event.issue.pull_request != null' false
+  run_step preflight "Evaluate gate"
+  assert_out "/qoder propose из комментария → propose (регрессия по case-паттерну с '+')" route propose
+
+  for pair in "update:/qoder update поправь spec" "apply:/qoder apply"; do
+    sub="${pair%%:*}"; body="${pair#*:}"
+    wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=OWNER \
+      github.event.comment.user.login=owner
+    ctxset 'github.event.issue.pull_request != null' false
+    setctx "github.event.comment.body=$body"
+    run_step preflight "Evaluate gate"
+    assert_out "команда /qoder $sub" route "$sub"
+  done
+
+  wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=OWNER \
+    github.event.comment.user.login=owner
+  ctxset 'github.event.issue.pull_request != null' false
+  ctxset github.event.comment.body "$(printf '\n\n   /qoder\tapply ещё раз')"
+  run_step preflight "Evaluate gate"
+  assert_out "пустые строки/табы перед командой не ломают разбор" route apply
+
+  wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=OWNER \
+    github.event.comment.user.login=owner "github.event.comment.body=/qoder"
+  ctxset 'github.event.issue.pull_request != null' false
+  run_step preflight "Evaluate gate"
+  assert_out "/qoder без подкоманды → пусто" route ''
+
+  wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=OWNER \
+    github.event.comment.user.login=owner "github.event.comment.body=/coder apply"
+  ctxset 'github.event.issue.pull_request != null' false
+  run_step preflight "Evaluate gate"
+  assert_out "опечатка /coder → пусто" route ''
+
+  wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=MEMBER \
+    github.event.comment.user.login=guest "github.event.comment.body=/qoder apply"
+  ctxset 'github.event.issue.pull_request != null' false
+  set_role 404
+  run_step preflight "Evaluate gate"
+  assert_out "не-хозяин с /qoder → пусто (кредиты не тратятся)" route ''
+
+  wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=OWNER \
+    github.event.comment.user.login=owner "github.event.comment.body=/qoder apply"
+  ctxset 'github.event.issue.pull_request != null' true
+  run_step preflight "Evaluate gate"
+  assert_out "команда в комментарии на PR → пусто" route ''
+
+  wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=true \
+    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
+    "github.event.pull_request.body=Closes #3
+OpenSpec-Change: issue-3"
+  run_step preflight "Evaluate gate"
+  assert_out "смёрженный PR с маркером → archive" route archive
+
+  wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=true \
+    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
+    "github.event.pull_request.body=Closes #3 OpenSpec-Change:issue-3"
+  run_step preflight "Evaluate gate"
+  assert_out "маркер без пробела после двоеточия тоже архивирует" route archive
+
+  wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=true \
+    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
+    "github.event.pull_request.body=обычное описание без маркера"
+  run_step preflight "Evaluate gate"
+  assert_out "PR без маркера → пусто" route ''
+
+  wf_defaults; setctx github.event_name=pull_request github.event.pull_request.merged=false \
+    github.event.pull_request.author_association=OWNER github.event.pull_request.user.login=owner \
+    "github.event.pull_request.body=OpenSpec-Change: issue-3"
+  run_step preflight "Evaluate gate"
+  assert_out "закрытый без мержа PR → пусто" route ''
+
+  wf_defaults; setctx github.event_name=workflow_dispatch github.event.inputs.mode=tooling \
+    "github.event.inputs.model || 'efficient'"=tooling
+  run_step preflight "Evaluate gate"
+  assert_out "workflow_dispatch не выбирает маршрут" route ''
+  assert_contains "в reason попал режим" "tooling" "$(out reason)"
+
+  wf_defaults; setctx github.event_name=issues github.event.issue.author_association=OWNER \
+    github.event.label.name=openspec:propose secrets.QODER_PERSONAL_ACCESS_TOKEN=
+  run_step preflight "Evaluate gate"
+  assert_out "пустой секрет снимает маршрут" route ''
+  assert_contains "и объясняет причину" "QODER_PERSONAL_ACCESS_TOKEN" "$(out reason)"
+
+  # set -euo pipefail не должен ронять шаг, когда gh api за ролью падает
+  wf_defaults; setctx github.event_name=issue_comment github.event.comment.author_association=MEMBER \
+    github.event.comment.user.login=ghost "github.event.comment.body=/qoder update x"
+  ctxset 'github.event.issue.pull_request != null' false
+  rm -f "$MOCK_STATE/role.txt"
+  run_step preflight "Evaluate gate"
+  assert_rc "нет фикстуры роли → gh api падает, шаг жив" 0 "$STEP_RC"
+  assert_out "и маршрут пуст" route ''
+  kill_sandbox
+fi
+
+# ── 2. smoke-проверка тулинга ────────────────────────────────────────────────
+if group "preflight: tooling smoke"; then
+  new_sandbox; wf_defaults; setctx github.event_name=workflow_dispatch
+  run_step preflight "Tooling smoke steps"
+  assert_rc "шаг тулинга зелёный" 0 "$STEP_RC"
+  assert_contains "модель проброшена из env" "QODER_MODEL=efficient" "$STEP_OUT"
+  assert_call "openspec ставится pinned-версией" "npm i -g @fission-ai/openspec@1.16.0"
+  assert_call "и проверяется" "openspec --version"
+  kill_sandbox
+fi
+
+# ── 3. доставка команд агенту ────────────────────────────────────────────────
+if group "Provision Qoder commands"; then
+  for job in propose command archive; do
+    new_sandbox; wf_defaults
+    run_step "$job" "Provision Qoder commands"
+    assert_rc "$job: копирование прошло" 0 "$STEP_RC"
+    assert_path_exists "$job: команды opsx легли в HOME" "$HOME/.qoder/commands/opsx/propose.md"
+    assert_path_exists "$job: скиллы легли в HOME" "$HOME/.qoder/skills/demo/SKILL.md"
+
+    rm -rf "$REPO_DIR/.qoder" "$HOME/.qoder"
+    run_step "$job" "Provision Qoder commands"
+    assert_ne "$job: без .qoder в репо шаг падает, а не молча пропускает" 0 "$STEP_RC"
+    kill_sandbox
+  done
+fi
+
+# ── 4. propose: имя чанжа из заголовка issue ─────────────────────────────────
+if group "propose: Resolve change name"; then
+  new_sandbox; wf_defaults; setctx github.event_name=issues
+  for t in "Создать в корне текстовый файл|issue-3" \
+           "Add Rate Limiting!|add-rate-limiting" \
+           "--- ??? !!!|issue-3" \
+           "12345|change-12345" \
+           "Fix #42: Telegram /v1 API|fix-42-telegram-v1-api" \
+           "trailing dash ---|trailing-dash" \
+           "very long title that goes past sixty characters limit for sure aaaaaaaaaaaaaaaaaaaaaaaa|very-long-title-that-goes-past" ; do
+    title="${t%|*}"; want="${t#*|}"
+    set_issue "$(jq -n --arg s "$title" '{number:3, title:$s, body:"x"}')"
+    run_step propose "Resolve change name"
+    got="$(out change)"
+    assert_contains "заголовок «$title» → $want" "$want" "$got"
+    assert_rc "  rc=0" 0 "$STEP_RC"
+    if [ "${#got}" -gt 60 ]; then case_fail "  длина ≤ 60" "change=$got (${#got})"; fi
+  done
+
+  # заголовок с переносом строки и кавычками не должен ломать jq/echo
+  set_issue "$(jq -n '{number:3, title:"Make `notes.txt` — v2 plan\n(second line)", body:"y"}')"
+  run_step propose "Resolve change name"
+  assert_contains "спецсимволы заголовка обезврежены" "make-notes-txt" "$(out change)"
+  # Точная проверка: без tr '\n\r\t' вторая строка заголовка «выпадает» из output
+  # (строка без k= не парсится), поэтому assert_contains по «Make» дефект не ловил.
+  assert_eq "title схлопнут в одну строку" 'Make `notes.txt` — v2 plan (second line)' "$(out title)"
+  assert_eq "в GITHUB_OUTPUT нет осколков заголовка" "2" "$(wc -l < "$LAST_OUTFILE")"
+
+  set_issue "$(jq -n '{number:3, title:"A\n\nB  spacing", body:"y"}')"
+  run_step propose "Resolve change name"
+  assert_eq "двойные пробелы из переносов схлопнуты" "A B spacing" "$(out title)"
+  kill_sandbox
+fi
+
+# ── 5. propose: контекст issue ───────────────────────────────────────────────
+if group "propose: Build issue context"; then
+  new_sandbox; wf_defaults; setctx github.event_name=issues
+  set_comments "$(jq -n '[{user:{login:"owner"},created_at:"2026-12-02T07:00:00Z",body:"первый ответ"},{user:{login:"bot"},created_at:"2026-12-02T07:01:00Z",body:"вопрос агенту"}]')"
+  run_step propose "Build issue context"
+  assert_rc "контекст собран" 0 "$STEP_RC"
+  assert_contains "тело issue внутри" "## Тело issue:" "$(out context)"
+  assert_contains "комментарии внутри" "первый ответ" "$(out context)"
+  assert_contains "и тред с авторами" "— owner (2026-12-02T07:00:00Z)" "$(out context)"
+
+  set_issue '{"number":3,"title":"t","body":null}'
+  run_step propose "Build issue context"
+  assert_rc "issue без тела не роняет шаг" 0 "$STEP_RC"
+  kill_sandbox
+fi
+
+# ── 6. propose: публикация вопросов вместо PR ────────────────────────────────
+if group "propose: Commit artifacts or publish questions"; then
+  new_sandbox; wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3
+
+  # 6.1 артефактов нет, агент задал вопрос (тот самый живой сценарий)
+  agent_stream "$SBX/agent.log" "What change do you want to work on? Describe what you want to build or fix."
+  setctx "steps.agent.outputs.output_file=$SBX/agent.log"
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "шаг зелёный без артефактов" 0 "$STEP_RC"
+  assert_out "created=false" created false
+  assert_comment_contains "в issue ушёл настоящий текст вопроса" "What change do you want to work on?"
+  assert_comment_contains "и подсказка, как ответить" "/qoder propose <ваши ответы>"
+  assert_no_call "пуша не было" "git push"
+
+  # 6.2 вопрос не извлёкся (пустой/отсутствующий лог) → заглушка
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3 steps.agent.outputs.output_file=
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "пустой AGENT_OUT не роняет шаг" 0 "$STEP_RC"
+  assert_comment_contains "заглушка на месте" "не создал артефакты"
+
+  # 6.3 артефакты есть → коммит и пуш ветки
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3 steps.agent.outputs.output_file=
+  mkdir -p "$REPO_DIR/openspec/changes/issue-3/specs/x"
+  printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-3/proposal.md"
+  printf '# spec\n' > "$REPO_DIR/openspec/changes/issue-3/specs/x/spec.md"
+  clear_comments
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "коммит артефактов" 0 "$STEP_RC"
+  assert_out "created=true" created true
+  assert_remote_branch "ветка улетела в origin" "openspec/issue-3"
+  assert_no_comment "комментарий не публикуется"
+
+  # 6.4 ветка уже есть в origin (повторный /qoder propose) →checkout с origin и пуш
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-again steps.agent.outputs.output_file=
+  git -C "$REPO_DIR" push -q origin "main:openspec/issue-again" 2>/dev/null
+  mkdir -p "$REPO_DIR/openspec/changes/issue-again"
+  printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-again/proposal.md"
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "повторный прогон поверх существующей ветки" 0 "$STEP_RC"
+  assert_remote_branch "openspec/issue-again обновлена" "openspec/issue-again"
+
+  # 6.5 каталог чанжа создан, но пустой → PR создавать нечем
+  wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-empty steps.agent.outputs.output_file=
+  mkdir -p "$REPO_DIR/openspec/changes/issue-empty"
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "пустой каталог не роняет шаг" 0 "$STEP_RC"
+  assert_out "created=false (иначе следующий шаг откроет пустой PR)" created false
+  assert_comment_contains "хозяин получает объяснение" "каталог чанжа создан, но пуст"
+  kill_sandbox
+fi
+
+# ── 7. propose: открытие PR ──────────────────────────────────────────────────
+if group "propose: Open proposal PR"; then
+  new_sandbox; wf_defaults; setctx steps.meta.outputs.change=issue-3
+  run_step propose "Open proposal PR"
+  assert_rc "PR создан" 0 "$STEP_RC"
+  assert_call "gh pr create вызван" "gh pr create"
+  body="$(jq -r '.[0].body' "$MOCK_STATE/prs.json")"
+  title="$(jq -r '.[0].title' "$MOCK_STATE/prs.json")"
+  base="$(jq -r '.[0].baseRefName' "$MOCK_STATE/prs.json")"
+  assert_contains "тело связывает PR с issue" "Closes #3" "$body"
+  assert_contains "и маркером чанжа" "OpenSpec-Change: issue-3" "$body"
+  assert_contains "в теле есть подсказки команд" "/qoder apply" "$body"
+  assert_eq "base — ветка по умолчанию" "main" "$base"
+  assert_contains "заголовок с именем чанжа" "propose issue-3" "$title"
+
+  wf_defaults; setctx steps.meta.outputs.change=issue-3
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"OpenSpec-Change: issue-3","state":"open","url":"https://github.example/pull/9"}]'
+  : > "$CALLS_LOG"
+  run_step propose "Open proposal PR"
+  assert_rc "второй прогон не плодит PR" 0 "$STEP_RC"
+  assert_no_call "gh pr create не вызван" "gh pr create"
+  kill_sandbox
+fi
+
+# ── 8. propose: отчёт в issue ────────────────────────────────────────────────
+if group "propose: Report on issue"; then
+  new_sandbox; wf_defaults; setctx steps.meta.outputs.change=issue-3
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"OpenSpec-Change: issue-3","state":"open","url":"https://github.example/pull/9"}]'
+  run_step propose "Report on issue"
+  assert_rc "отчёт опубликован" 0 "$STEP_RC"
+  assert_comment_contains "в тексте есть ссылка на PR" "https://github.example/pull/9"
+  assert_comment_contains "и имя чанжа" "issue-3"
+
+  # PR по ветке не нашёлся → шаг обязан остаться зелёным и честно назвать ветку
+  wf_defaults; setctx steps.meta.outputs.change=issue-nopr
+  set_prs '[]'
+  clear_comments
+  run_step propose "Report on issue"
+  assert_rc "отчёт без PR не падает" 0 "$STEP_RC"
+  assert_contains "в лог ушло ::warning::" "::warning::" "$STEP_OUT"
+  assert_comment_contains "вместо ссылки — имя ветки" "openspec/issue-nopr"
+  kill_sandbox
+fi
+
+# ── 9. command: поиск связанного PR ──────────────────────────────────────────
+if group "command: Resolve linked proposal PR"; then
+  new_sandbox; wf_defaults; setctx github.event_name=issue_comment
+
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Change: issue-3","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_rc "PR найден" 0 "$STEP_RC"
+  assert_out "found=true" found true
+  assert_out "pr=9" pr 9
+  assert_out "head=openspec/issue-3" head openspec/issue-3
+  assert_out "change из маркера" change issue-3
+
+  # Closes #30 не должно считаться ответом на issue #3
+  set_prs '[{"number":11,"headRefName":"openspec/issue-30","baseRefName":"main","title":"t","body":"Closes #30\nOpenSpec-Change: issue-30","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "Closes #30 ≠ issue #3" found false
+
+  # маркер без пробела
+  set_prs '[{"number":12,"headRefName":"openspec/tight","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Change:tight","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "маркер без пробела распакован" change tight
+
+  # закрытый PR игнорируется, среди нескольких — правильный
+  set_prs '[{"number":13,"headRefName":"openspec/other","baseRefName":"main","title":"t","body":"Closes #13\nOpenSpec-Change: other","state":"open","url":"u"},
+           {"number":14,"headRefName":"openspec/mine","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Change: mine","state":"open","url":"u"}]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "выбран PR этого issue" pr 14
+  assert_out "вместе с его веткой" head openspec/mine
+
+  set_prs '[]'
+  run_step command "Resolve linked proposal PR"
+  assert_out "нет PR → found=false" found false
+
+  run_step command "Report missing PR"
+  assert_rc "отчёт об отсутствии PR" 0 "$STEP_RC"
+  assert_comment_contains "подсказка про лейбл" "openspec:propose"
+  kill_sandbox
+fi
+
+# ── 10. command: контекст и публикация вопросов ──────────────────────────────
+if group "command: контекст, commit и вопросы"; then
+  new_sandbox; wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=update
+  set_comments '[{"user":{"login":"owner"},"created_at":"2026-12-02T08:00:00Z","body":"переделай раздел Acceptance"}]'
+  run_step command "Build issue context"
+  assert_contains "тред комментариев собран" "переделай раздел Acceptance" "$(out comments)"
+
+  # агент ничего не изменил → вопрос в issue
+  agent_stream "$SBX/agent.log" "1. Какой формат файла нужен?\n2. Куда класть?"
+  setctx "steps.agentUpdate.outputs.output_file || steps.agentApply.outputs.output_file=$SBX/agent.log"
+  run_step command "Commit changes or publish questions"
+  assert_rc "шаг зелёный без изменений" 0 "$STEP_RC"
+  assert_out "changed=false" changed false
+  assert_comment_contains "вопрос опубликован дословно" "Какой формат файла нужен?"
+  assert_comment_contains "и подсказка команды" "/qoder update <ваши ответы>"
+
+  # изменения есть → коммит и пуш в head-ветку PR
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=update
+  git -C "$REPO_DIR" push -q origin "main:openspec/issue-3" 2>/dev/null
+  mkdir -p "$REPO_DIR/openspec/changes/issue-3"
+  printf '# proposal updated\n' > "$REPO_DIR/openspec/changes/issue-3/proposal.md"
+  clear_comments
+  run_step command "Commit changes or publish questions"
+  assert_rc "изменения закоммичены" 0 "$STEP_RC"
+  assert_out "changed=true" changed true
+  assert_no_comment "без вопроса в issue"
+  remote_subject="$(git -C "$ORIGIN_DIR" log -1 --format=%s refs/heads/openspec/issue-3 2>/dev/null || true)"
+  assert_contains "коммит дошёл до head-ветки" "chore(openspec): update #3" "$remote_subject"
+
+  set_prs '[{"number":9,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"Closes #3\nOpenSpec-Change: issue-3","state":"open","url":"u"}]'
+  clear_comments
+  run_step command "Report on issue"
+  assert_rc "отчёт готов" 0 "$STEP_RC"
+  assert_comment_contains "номер PR в отчёте" "PR #9"
+
+  # PR из контекста не читается (номера нет в gh) → fallback на номер из ctx, шаг жив
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=27 needs.preflight.outputs.route=apply
+  clear_comments
+  run_step command "Report on issue"
+  assert_rc "отчёт без читаемого PR не падает" 0 "$STEP_RC"
+  assert_comment_contains "номер взят из контекста" "PR #27"
+  kill_sandbox
+fi
+
+# ── 11. archive: маркер и пуш в main ─────────────────────────────────────────
+if group "archive: Read change marker + Commit archive to main"; then
+  new_sandbox; wf_defaults; setctx github.event_name=pull_request github.event.pull_request.base.ref=main
+
+  setctx "github.event.pull_request.body=Closes #3
+OpenSpec-Change: issue-3"
+  run_step archive "Read change marker"
+  assert_out "чанж из маркера" change issue-3
+  assert_rc "шаг зелёный" 0 "$STEP_RC"
+
+  wf_defaults; setctx github.event_name=pull_request github.event.pull_request.base.ref=main \
+    "github.event.pull_request.body=никакого маркера"
+  run_step archive "Read change marker"
+  assert_ne "без маркера шаг падает" 0 "$STEP_RC"
+  assert_contains "и говорит почему" "no OpenSpec-Change marker" "$STEP_OUT"
+
+  # перенос каталога в archive/ должен долететь до main
+  wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs.change=issue-3 \
+    github.event.pull_request.base.ref=main
+  mkdir -p "$REPO_DIR/openspec/changes/issue-3" "$REPO_DIR/openspec/changes/archive"
+  printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-3/proposal.md"
+  git -C "$REPO_DIR" add -A >/dev/null && git -C "$REPO_DIR" commit -qm seed
+  git -C "$REPO_DIR" push -q origin main
+  git -C "$REPO_DIR" mv "openspec/changes/issue-3" "openspec/changes/archive/2026-12-02-issue-3"
+  run_step archive "Commit archive to main"
+  assert_rc "архив закоммичен" 0 "$STEP_RC"
+  remote_subject="$(git -C "$ORIGIN_DIR" log -1 --format=%s refs/heads/main 2>/dev/null || true)"
+  assert_contains "пуш в main случился" "chore(openspec): archive issue-3" "$remote_subject"
+
+  wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs_change= steps.ctx.outputs.change=issue-3 \
+    github.event.pull_request.base.ref=main
+  run_step archive "Commit archive to main"
+  assert_rc "без изменений шаг не падает" 0 "$STEP_RC"
+  assert_contains "и честно рапортует" "Nothing to archive." "$STEP_OUT"
+  kill_sandbox
+fi
+
+# ── 12. установка OpenSpec CLI во всех трёх джобах ───────────────────────────
+if group "установка OpenSpec CLI"; then
+  new_sandbox; wf_defaults
+  for job in propose command archive; do
+    run_step "$job" "Install OpenSpec CLI"
+    assert_rc "$job: npm i -g @fission-ai/openspec" 0 "$STEP_RC"
+  done
+  assert_call "версия пинится из env" "@fission-ai/openspec@1.16.0"
+  # реальный смысл этого шага — чтобы `openspec` был найден следующими шагами
+  assert_path_exists "после установки бинарник появился в PATH-каталоге" "$MOCK_STATE/bin/openspec"
+  openspec --version > /dev/null 2>&1
+  assert_rc "и вызывается без 127" 0 "$?"
+  kill_sandbox
+fi
+
+# ── 13. промпты агент-шагов: контекст подставляется целиком ──────────────────
+if group "промпты агента"; then
+  new_sandbox; wf_defaults
+  setctx steps.meta.outputs.title="Создать в корне текстовый файл" \
+    steps.meta.outputs.change=issue-3 \
+    steps.ctx2.outputs.context="## Тело issue:\nсоздать notes.txt" \
+    steps.cmt.outputs.comments="— owner (2026-12-02T08:00:00Z): переделай приёмку" \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.head=openspec/issue-3 steps.ctx.outputs.pr=9 \
+    steps.agent.outputs.output_file="$SBX/agent.log" \
+    needs.preflight.outputs.route=update \
+    "github.event.comment.body=/qoder update переделай приёмку" \
+    github.event.pull_request.base.ref=main
+  ctxset 'steps.agentUpdate.outputs.output_file || steps.agentApply.outputs.output_file' "$SBX/agent.log"
+
+  render() { # файл с ${EXPR_NNN} → текст с подставленными значениями контекста
+    local text ord val
+    text="$(cat "$1")"
+    ctx_apply
+    while IFS=$'\t' read -r ord val; do
+      [ -f "$CTX_DIR/$ord" ] && val="$(cat "$CTX_DIR/$ord")" || val=''
+      text="${text//\$\{EXPR_$ord\}/$val}"
+    done < "$WORK_DIR/exprs.txt"
+    printf '%s' "$text"
+  }
+
+  p_propose="$(render "$WORK_DIR/propose"/06__run-qoder-agent-propose.with)"
+  assert_contains "propose: команда с заголовком issue" "/opsx:propose Создать в корне текстовый файл" "$p_propose"
+  assert_contains "propose: имя чанжа названо" "Имя чанжа (используй дословно): issue-3" "$p_propose"
+  assert_contains "propose: контекст issue встроен" "## Тело issue:" "$p_propose"
+  assert_contains "propose: ветка прояснения закрыта" "clarify material ambiguity" "$p_propose"
+  assert_not_contains "propose: не осталось необработанных подстановок" '${{' "$p_propose"
+
+  p_update="$(render "$WORK_DIR/command"/07__run-qoder-agent-update.with)"
+  assert_contains "update: замечание хозяина в промпте" "/qoder update переделай приёмку" "$p_update"
+  assert_contains "update: тред комментариев в промпте" "переделай приёмку" "$p_update"
+  p_apply="$(render "$WORK_DIR/command"/08__run-qoder-agent-apply.with)"
+  assert_contains "apply: имя чанжа в промпте" "/opsx:apply Change issue-3" "$p_apply"
+  p_archive="$(render "$WORK_DIR/archive"/05__run-qoder-agent-archive.with)"
+  assert_contains "archive: чанж из маркера" "/opsx:archive Change" "$p_archive"
+  for j in "propose/06__run-qoder-agent-propose" "command/07__run-qoder-agent-update" \
+           "command/08__run-qoder-agent-apply" "archive/05__run-qoder-agent-archive"; do
+    assert_contains "$j: вызов с --yolo (без него headless висит на подтверждении)" \
+      "--yolo" "$(render "$WORK_DIR/$j.with")"
+  done
+  kill_sandbox
+fi
+
+# ── 14. статика: ссылки на outputs/inputs (lint-refs.sh) ──────────────────
+if group "статика: ссылки outputs"; then
+  LINT="$ROOT/tests/openspec-qoder/lint-refs.sh"
+
+  out="$(bash "$LINT" "$WF_FILE" 2>&1)"; rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/      /'
+  assert_rc "воркфлоу: все steps./needs./inputs.-ссылки разрешимы" 0 "$rc"
+
+  cat > "$RUN_TMP/wf-clean.yml" <<'YML'
+name: Clean
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        default: 'tooling'
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      route: ${{ steps.g.outputs.route }}
+    steps:
+      - name: g
+        id: g
+        run: |
+          echo "route=propose" >> "$GITHUB_OUTPUT"
+      - name: agent
+        id: agent
+        uses: some/action@v1
+      - name: reads agent
+        if: steps.g.outputs.route == 'propose'
+        env:
+          X: ${{ steps.agent.outputs.output_file }}
+          M: ${{ github.event.inputs.mode }}
+        run: |
+          echo "x=$X"
+  after:
+    needs: gate
+    if: needs.gate.outputs.route == 'propose'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+YML
+  out="$(bash "$LINT" "$RUN_TMP/wf-clean.yml" 2>&1)"; rc=$?
+  [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/      /'
+  assert_rc "корректная фикстура: линтер молчит (в т.ч. output джоба ссылается на шаг ниже)" 0 "$rc"
+
+  cat > "$RUN_TMP/wf-broken.yml" <<'YML'
+name: Broken
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        default: 'tooling'
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      route: ${{ steps.g.outputs.never }}
+    steps:
+      - name: g
+        id: g
+        if: steps.nope.outputs.x == '1'
+        run: |
+          echo "route=propose" >> "$GITHUB_OUTPUT"
+      - name: dup
+        id: g
+        env:
+          Y: ${{ steps.third.outputs.k }}
+        run: |
+          echo "other=1" >> "$GITHUB_OUTPUT"
+      - name: third
+        id: third
+        env:
+          Z: ${{ steps.g.outputs.never2 }}
+        run: |
+          echo "k=1" >> "$GITHUB_OUTPUT"
+      - name: agent
+        id: agent
+        uses: some/action@v1
+      - name: reads agent
+        run: |
+          echo "v=${{ steps.agent.outputs.whatever }}"
+  after:
+    needs: gate
+    if: needs.gate.outputs.missing == '1' || needs.works.outputs.route == 'x' || github.event.inputs.zzz == 'y'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+YML
+  out="$(bash "$LINT" "$RUN_TMP/wf-broken.yml" 2>&1)"; rc=$?
+  assert_ne "битая фикстура: линтер падает" 0 "$rc"
+  assert_contains "ловит несуществующий id шага" "шаг с id: nope не объявлен" "$out"
+  assert_contains "ловит ссылку на шаг ниже по файлу" "не раньше" "$out"
+  assert_contains "ловит output, который шаг не пишет" "никогда не пишет output never2" "$out"
+  assert_contains "ловит то же в jobs.*.outputs" "никогда не пишет output never " "$out"
+  assert_contains "ловит дубликат id" "id: g объявлен дважды" "$out"
+  assert_contains "ловит не объявленный output джоба" "не объявил его в jobs.gate.outputs" "$out"
+  assert_contains "ловит ссылку на несуществующий джоб" "needs.works: джоб works не объявлен" "$out"
+  assert_contains "ловит необъявленный input" "input zzz не объявлен" "$out"
+  assert_not_contains "output из uses-экшена не считается ошибкой" "steps.agent.outputs.whatever" "$out"
+fi
+
+# ── 13. статические проверки ─────────────────────────────────────────────────
+if group "статика: флаги gh и покрытие шагов"; then
+  # 13.1 каждый использованный в шагах флаг gh существует в реальной CLI
+  LINT_GH="$ROOT/tests/openspec-qoder/lint-gh-flags.sh"
+  if [ -n "$REAL_GH" ]; then
+    out="$(GH_BIN="$REAL_GH" bash "$LINT_GH" "$WORK_DIR" --cache "$RUN_TMP/ghcache" 2>&1)"; rc=$?
+    if [ "$rc" = 3 ]; then
+      case_fail "линтер флагов gh работает" "$out"
+    elif [ "$rc" != 0 ]; then
+      printf '%s\n' "$out" | sed 's/^/    /'
+      case_fail "все флаги gh валидны у реальной CLI" "см. список выше"
+    else
+      case_pass "все флаги gh валидны у реальной CLI (api/pr list/pr view/pr create)"
+    fi
+
+    # самопроверка: линтер обязан находить подставные баги (иначе его «ОК» ничего не значит)
+    mkdir -p "$RUN_TMP/lint-bad" "$RUN_TMP/lint-good"
+    cat > "$RUN_TMP/lint-bad/bad.sh" <<'EOS'
+set -euo pipefail
+# gh pr view не принимает --head: это комментарий, он не проверяется
+gh pr view --repo x/y --head openspec/z --json url --jq .url
+gh pr views --repo x/y
+gh api "repos/x/y/issues/3" --jq .title --not-a-flag
+printf '%s\n' "gh pr list --head" > /dev/null
+EOS
+    cat > "$RUN_TMP/lint-good/good.sh" <<'EOS'
+set -euo pipefail
+gh pr list --repo x/y --head openspec/z --json number --jq '.[0].number'
+gh pr view --repo x/y openspec/z --json url --jq .url
+gh pr create --repo x/y --base main --head openspec/z --title t --body-file f
+gh api -X POST "repos/x/y/issues/3/comments" -f body="Closes #3 --not-a-flag"
+EOS
+    out="$(GH_BIN="$REAL_GH" bash "$LINT_GH" "$RUN_TMP/lint-bad" --cache "$RUN_TMP/ghcache" 2>&1)"; rc=$?
+    assert_ne "самопроверка: битый вызов ловится" 0 "$rc"
+    assert_contains "самопроверка: лишний флаг pr view" "у «gh pr view» нет флага --head" "$out"
+    assert_contains "самопроверка: выдуманная подкоманда" "нет подкоманды «gh pr views»" "$out"
+    assert_contains "самопроверка: лишний флаг api" "у «gh api» нет флага --not-a-flag" "$out"
+    assert_not_contains "самопроверка: флаг из комментария не проверяется" "нет флага --head:" "$out"
+    assert_not_contains "самопроверка: флаг внутри строки-аргумента не проверяется" "gh pr list» нет флага --head" "$out"
+    out="$(GH_BIN="$REAL_GH" bash "$LINT_GH" "$RUN_TMP/lint-good" --cache "$RUN_TMP/ghcache" 2>&1)"; rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out" | sed 's/^/    /'
+    assert_rc "самопроверка: корректные вызовы не дают ложных срабатываний" 0 "$rc"
+  else
+    # тихий пропуск сделал бы группу «зелёной» без самой содержательной проверки
+    case_fail "gh доступен для проверки флагов" "REAL_GH пуст — проверка флагов не выполнена"
+  fi
+
+  # 13.2 в извлечённых скриптах не осталось неотработанных ${{ }}
+  if grep -rlF '${{' "$WORK_DIR"/*/*.sh > /dev/null 2>&1; then
+    case_fail "run-блоки не содержат ${{ }}" "$(grep -rlF '${{' "$WORK_DIR"/*/*.sh | tr '\n' ' ')"
+  else
+    case_pass "все выражения вынесены в env/with (run-чище)"
+  fi
+
+  # 14 покрытие: каждый run-блок должен быть исполнен хотя бы одним тестом
+  total=$(find "$WORK_DIR" -name '*.sh' | sort | wc -l | tr -d ' ')
+  done_n=$(sort -u "$COVERED" | grep -c . || true)
+  if [ "$total" = "$done_n" ]; then
+    case_pass "все run-блоки воркфлоу исполнены тестами ($done_n из $total)"
+  else
+    case_fail "покрытие шагов" "исполнено $done_n из $total"
+    comm -23 <(find "$WORK_DIR" -name '*.sh' | sort) <(sort -u "$COVERED") | sed 's|.*/|      не тестировался: |'
+  fi
+
+  # 15 все ${{ }}-выражения воркфлоу хотя бы раз получают значение в тестах
+  unset_cnt=0
+  while IFS=$'\t' read -r ord expr; do
+    grep -qxF "$ord" "$SET_EXPRS" || { unset_cnt=$((unset_cnt + 1)); printf '      не задано в тестах: %s\n' "$expr"; }
+  done < "$WORK_DIR/exprs.txt"
+  if [ "$unset_cnt" = 0 ]; then case_pass "все выражения подставляются тестами"; else
+    case_fail "все выражения подставляются тестами" "не задано $unset_cnt"
+  fi
+fi
+
+# ── 15. сам харнесс: экстрактор, двойники и счётчики покрытого ────────────────
+# Без этого «156 PASS» могут означать «не проверено ничего»: харнесс обязан
+# показывать, что он реально исполняет run-блоки и двойники реально валидируют gh.
+if group "самопроверка харнесса"; then
+  # 15.1 независимый пересчёт run-блоков прямо по YAML + согласованность EXPR
+  yaml_runs="$(grep -cE '^[[:space:]]*run:' "$WF_FILE")"
+  step_runs="$(find "$WORK_DIR" -name '*.sh' | wc -l | tr -d ' ')"
+  assert_ne "экстрактор что-то нашёл" 0 "$step_runs"
+  assert_eq "каждый run:-блок YAML стал отдельным скриптом" "$yaml_runs" "$step_runs"
+  # каждый EXPR_NNN в извлечённых файлах обязан быть в справочнике, и наоборот
+  cat "$WORK_DIR"/GLOBAL.env "$WORK_DIR"/*.job.env "$WORK_DIR"/*/*.env \
+      "$WORK_DIR"/*/*.with "$WORK_DIR"/*/*.sh "$WORK_DIR"/*/*.meta > "$RUN_TMP/all-expr.raw" 2>/dev/null
+  used="$(grep -o 'EXPR_[0-9]\+' "$RUN_TMP/all-expr.raw" | sed 's/EXPR_//' | sort -u)"
+  declared="$(cut -f1 "$WORK_DIR/exprs.txt" | sort -u)"
+  assert_eq "все ссылки \${EXPR_NNN} объявлены в exprs.txt и наоборот" "$declared" "$used"
+  # в исходнике не осталось env/-with-выражений, которые экстрактор не вынес
+  missing=0
+  while read -r e; do
+    [ -n "$e" ] || continue
+    grep -qF "$e" "$WORK_DIR/exprs.txt" || { printf '      выражение не вынесено в env/with: %s\n' "$e"; missing=$((missing + 1)); }
+  done < <(awk '
+    function ind(s) { match(s, /^[ \t]*/); return RLENGTH }
+    {
+      t = $0; sub(/^[ \t]+/, "", t); d = ind($0)
+      if (inblk) { if (d > blkind) print t; else inblk = 0 }
+      if (!inblk && t ~ /^(env|with):[ \t]*$/) { inblk = 1; blkind = d }
+    }' "$WF_FILE" | grep -o '\${{[^}]*}}' | sed 's/\${{ *//; s/ *}}//' | sort -u \
+             | cut -d' ' -f1 | grep -E '^(steps|needs|inputs|github\.event\.inputs)\.' | sed 's/\.[^.]*$//')
+  assert_eq "каждое env-/with-выражение воркфлоу попало в справочник" 0 "$missing"
+
+  # 15.2 синтетический воркфлоу: инлайновый run, block run, env, with, if, id
+  mkdir -p "$RUN_TMP/synth"
+  cat > "$RUN_TMP/synth.yml" <<'YML'
+name: Synth
+on:
+  workflow_dispatch:
+    inputs:
+      who:
+        default: 'x'
+jobs:
+  a:
+    env:
+      TOP: one
+    steps:
+      - name: inline
+        id: inl
+        run: echo "v=2" >> "$GITHUB_OUTPUT"
+      - name: blocked
+        id: blk
+        env:
+          WHO: ${{ github.event.inputs.who }}
+        if: steps.inl.outputs.v == '2'
+        run: |
+          echo "TOP=$TOP WHO=$WHO" >> "$GITHUB_OUTPUT"
+  b:
+    needs: a
+    if: needs.a.outputs.v == '2'
+    steps:
+      - uses: some/action@v1
+        with:
+          prompt: hello ${{ needs.a.outputs.v }}
+YML
+  bash "$ROOT/tests/openspec-qoder/extract-steps.sh" "$RUN_TMP/synth.yml" "$RUN_TMP/synth" > /dev/null 2>&1
+  assert_rc "экстрактор работает на синтетическом YAML" 0 "$?"
+  assert_eq "инлайновый run извлечён" 1 "$(find "$RUN_TMP/synth/a" -name '*inline*.sh' | wc -l | tr -d ' ')"
+  assert_contains "блок run: | извлечён целиком" 'echo "TOP=$TOP' \
+    "$(cat "$(find "$RUN_TMP/synth/a" -name '*blocked*.sh' | head -1)" 2>/dev/null)"
+  assert_contains "\${{ }} заменён на EXPR-переменную" 'EXPR_' \
+    "$(cat "$(find "$RUN_TMP/synth/a" -name '*blocked*.env' | head -1)" 2>/dev/null)"
+  assert_file_contains "env джоба собран парой KEY<TAB>VALUE" "$(printf 'TOP\tone')" \
+    "$RUN_TMP/synth/a.job.env"
+  assert_file_contains "if/-условие сохранено в мета шага" "if=steps.inl.outputs.v" \
+    "$(find "$RUN_TMP/synth/a" -name '*blocked*.meta' | head -1)"
+  assert_file_contains "with:-блок агента сохранён" "hello " \
+    "$(find "$RUN_TMP/synth/b" -name '*.with' | head -1)"
+  kill_sandbox; new_sandbox; wf_defaults
+  run_step preflight "Evaluate gate"
+  assert_ne "шаг реально исполняется (есть лог)" 0 "${#STEP_OUT}"
+  kill_sandbox
+fi
+
+# ── 16. двойники: gh валидирует флаги, jq читает stream-json ──────────────────
+if group "самопроверка двойников"; then
+  new_sandbox
+  export CALLS_LOG="$SBX/c2.log" MOCK_STATE="$SBX/state2"
+  mkdir -p "$MOCK_STATE"; : > "$CALLS_LOG"
+  printf '[]\n' > "$MOCK_STATE/prs.json"
+  printf '{"number":9,"title":"T"}\n' > "$MOCK_STATE/issue.json"
+  cp "$WORK_DIR"/flags_*.txt "$MOCK_STATE/" 2>/dev/null || true
+
+  "$MOCKS/gh" pr view --repo x/y --head openspec/z --json url > /dev/null 2>&1
+  assert_ne "двойник gh отбивает несуществующий флаг (gh pr view --head)" 0 "$?"
+  # двойник npm: без реального установочного файла openspec обязан быть 127,
+  # после npm i -g — работать (иначе «тулинг зелёный» ничего не значит)
+  assert_ne "двойник openspec отсутствует до установки (127, а не тихий ОК)" 0 "$($MOCKS/openspec --version >/dev/null 2>&1; echo $?)"
+  "$MOCKS/npm" i -g "@fission-ai/openspec@1.16.0" > /dev/null 2>&1
+  assert_path_exists "npm i -g кладёт бинарник в $MOCK_STATE/bin" "$MOCK_STATE/bin/openspec"
+  assert_contains "после установки openspec отвечает версией" "1.16.0" "$($MOCKS/openspec --version)"
+  "$MOCKS/gh" pr list --repo x/y --head openspec/z --json number > /dev/null 2>&1
+  assert_rc "двойник gh принимает легитимный --head у pr list" 0 "$?"
+  set_prs '[{"number":9,"headRefName":"openspec/z","state":"open","url":"u"}]'
+  outv="$($MOCKS/gh pr view 9 --repo x/y --json url --jq .url 2>&1)"
+  assert_eq "gh pr view читается позиционным аргументом (как в исправленном шаге)" "u" "$outv"
+  emptyv="$($MOCKS/gh pr list --repo x/y --head nope --json number --jq '.[0].number' 2>&1)"
+  assert_eq "пустой результат --jq это пустая строка, а не «null»" "" "$emptyv"
+
+  # stream-json → текст ровно тем jq-выражением, что стоит в воркфлоу
+  mkdir -p "$SBX/sj"; stream="$SBX/sj/agent.log"
+  printf '%s\n' \
+    '{"type":"system","subtype":"init"}' \
+    '{"type":"assistant","subtype":"message","message":{"content":[{"type":"tool_use","name":"Bash"}]}}' \
+    '{"type":"assistant","subtype":"message","message":{"content":[{"type":"text","text":"вопрос 1"},{"type":"text","text":"вопрос 2"}]}}' \
+    '{"type":"result","subtype":"success"}' > "$stream"
+  txt="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$stream")"
+  assert_contains "jq достаёт первый text из stream-json" "вопрос 1" "$txt"
+  assert_contains "и второй" "вопрос 2" "$txt"
+  assert_not_contains "service-блоки не попадают" "tool_use" "$txt"
+
+  # разбор GITHUB_OUTPUT: и k=v, и k<<DELIM
+  printf 'k=v\nher<<EOF\nстрока1\nстрока2\nEOF\n' > "$SBX/gho"
+  assert_eq "output_get читает k=v" "v" "$(output_get "$SBX/gho" k)"
+  assert_eq "output_get читает многострочный k<<DELIM" "строка1
+строка2" "$(output_get "$SBX/gho" her)"
+  kill_sandbox
+fi
+
+hdr "итог"
+printf '%s PASS: %d%s, %sFAIL: %d%s\n' "$C_G" "$PASS" "$C_0" "$C_R" "$FAIL" "$C_0"
+[ "$FAIL" -eq 0 ] || exit 1
