@@ -420,6 +420,18 @@ if group "propose: Commit artifacts or publish questions"; then
   assert_contains "в ветке лежат новые артефакты" "# proposal v2" "$(origin_file openspec/issue-v2 openspec/changes/issue-v2/proposal.md)"
   # git в этом контуре не мокнут, поэтому факт пуша проверяется состоянием origin, а не CALLS_LOG
   assert_eq "поверх ветки лёг ровно один коммит" "$((before + 1))" "$(origin_commits openspec/issue-v2)"
+
+  # 6.10 «(empty content)» — заглушка qodercli вместо пустого финального сообщения: для propose
+  # это тот же дефект, что и пустой вывод, а не вопрос хозяину (тот же класс, что run 46894682705)
+  kill_sandbox; new_sandbox; wf_defaults
+  setctx github.event_name=issues steps.meta.outputs.change=issue-ghost steps.agent.outputs.output_file=
+  agent_stream "$SBX/agent-ghost.log" '(empty content)'
+  setctx "steps.agent.outputs.output_file=$SBX/agent-ghost.log"
+  clear_comments
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "заглушка вместо вопроса красит джоб propose" 1 "$STEP_RC"
+  assert_comment_contains "в issue — ⚠️ про разбор прогона" "не создал артефакты и не задал вопросов"
+  assert_not_contains "❓ с текстом-заглушкой не публикуется" "(empty content)" "$(comments_posted)"
   kill_sandbox
 fi
 
@@ -544,6 +556,47 @@ if group "command: контекст, commit и вопросы"; then
   run_step command "Commit changes or publish questions"
   assert_rc "пустой вывод в apply красит джоб" 1 "$STEP_RC"
   assert_contains "и объясняет причину" "не внёс изменений и не задал вопросов" "$STEP_OUT"
+
+  # Регресс живого run 46894682705: qodercli пишет в поток «(empty content)», когда финальное
+  # сообщение пустое. Без фильтра это «непустой текст», и воркфлоу публиковал ❓ с просьбой
+  # ответить на несуществующий вопрос.
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=apply
+  agent_stream "$SBX/agent-empty-content.log" '(empty content)'
+  setctx "steps.agentUpdate.outputs.output_file || steps.agentApply.outputs.output_file=$SBX/agent-empty-content.log"
+  clear_comments
+  run_step command "Commit changes or publish questions"
+  assert_rc "заглушка (empty content) красит джоб" 1 "$STEP_RC"
+  assert_comment_contains "в issue уходит ⚠️, а не ❓" "Нет ни изменений, ни вопросов"
+  assert_not_contains "текст-заглушка хозяину не публикуется" "(empty content)" "$(comments_posted)"
+
+  # …но если рядом есть настоящий вопрос, он остаётся штатным исходом: заглушка вырезается,
+  # а остальной текст публикуется.
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=apply
+  agent_stream "$SBX/agent-mixed.log" "$(printf '(empty content)\n1. Кладём файл в корень или в docs?')"
+  setctx "steps.agentUpdate.outputs.output_file || steps.agentApply.outputs.output_file=$SBX/agent-mixed.log"
+  clear_comments
+  run_step command "Commit changes or publish questions"
+  assert_rc "вопрос рядом с заглушкой — штатный исход" 0 "$STEP_RC"
+  assert_out "изменений нет" changed false
+  assert_comment_contains "опубликован сам вопрос" "Кладём файл в корень" "$(comments_posted)"
+  assert_not_contains "заглушка вырезана из тела" "(empty content)" "$(comments_posted)"
+
+  # Регресс whitelist-путей: `/qoder apply` создаёт код репозитория, а не только openspec/ —
+  # новый файл в корне живым прогоном не коммитился и терялся при зелёном джобе.
+  wf_defaults
+  setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
+    steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=apply
+  printf 'Привет мир!\n' > "$REPO_DIR/hello-world.txt"
+  clear_comments
+  run_step command "Commit changes or publish questions"
+  assert_rc "новый файл вне openspec/ коммичится" 0 "$STEP_RC"
+  assert_out "changed=true для файла в корне" changed true
+  assert_contains "содержимое дошло до head-ветки" "Привет мир!" \
+    "$(origin_file openspec/issue-3 hello-world.txt)"
 
   # изменения есть → коммит и пуш в head-ветку PR
   wf_defaults
@@ -742,6 +795,19 @@ if group "промпты агента"; then
     case_pass "регулярка ловит шаблонную фразу из команды"
   else
     case_fail "регулярка ловит шаблонную фразу из команды" "RE=[$lost_re]"
+  fi
+  # Та же механика для заглушки пустого ответа qodercli: матчить ровно её и не трогать вопрос.
+  empty_re="$(awk -F'\t' '$1=="EMPTY_ANSWER_RE" {print $2; exit}' "$WORK_DIR/GLOBAL.env")"
+  assert_contains "EMPTY_ANSWER_RE доходит до шагов" "empty content" "$empty_re"
+  if printf '(empty content)' | grep -qE "$empty_re"; then
+    case_pass "регулярка ловит заглушку пустого ответа"
+  else
+    case_fail "регулярка ловит заглушку пустого ответа" "RE=[$empty_re]"
+  fi
+  if printf '1. Кладём файл в корень или в docs?' | grep -qE "$empty_re"; then
+    case_fail "регулярка не трогает настоящий вопрос" "RE=[$empty_re]"
+  else
+    case_pass "регулярка не трогает настоящий вопрос"
   fi
   kill_sandbox
 fi

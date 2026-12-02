@@ -88,6 +88,18 @@ add_mut 'prompt не объявляет проект инициализиров�
             «спросить, как Proceed» не проходи, спрашивать про init/store не нужно.' \
   '            файл целиком, затем выполни его шаги. Это явный запрос OpenSpec от хозяина репозитория.'
 
+add_mut 'staging в command-джобе снова whitelist (файл в корне теряется)' \
+  "          git add -A -- . ':(exclude)opwork'" \
+  "          git add -A -- openspec backend frontend docs README.md"
+
+add_mut 'заглушка (empty content) не фильтруется в command-джобе' \
+  '| tail -c 60000 | grep -vE "$EMPTY_ANSWER_RE" || true)"' \
+  '| tail -c 60000 || true)"'
+
+add_mut 'заглушка (empty content) не фильтруется в propose' \
+  'qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" || true)"' \
+  'qtext="$(agent_text)"'
+
 # ── Прогон суиты с подменённым воркфлоу ─────────────────────────────────────
 run_suite() { # <файл-воркфлоу> <лог>
   TMPDIR="$TMP" WF_FILE="$1" timeout 900 bash "$ROOT/tests/openspec-qoder/run-tests.sh" >"$2" 2>&1
