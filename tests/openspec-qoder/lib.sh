@@ -62,6 +62,15 @@ assert_remote_branch() { # <что> <ветка>
   if git -C "$ORIGIN_DIR" rev-parse --verify --quiet "refs/heads/$2" > /dev/null; then
     case_pass "$1"; else case_fail "$1" "в origin нет ветки $2"; fi
 }
+# Состояние после actions/checkout@v4 (fetch-depth: 1, только default-ветка): `ls-remote` ветку
+# видит, а локального refs/remotes/origin/<ветка> нет — ровно на этом живой прогон issue #4 и падал
+# (`fatal: 'origin/openspec/…' is not a commit`). Пуш из REPO_DIR такой кейс не воспроизводит:
+# он обновляет remote-tracking ссылку локально, поэтому ветку в origin заводим в обход клона.
+origin_branch_at() { # <ветка> [базовый ref]
+  git -C "$ORIGIN_DIR" update-ref "refs/heads/$1" "${2:-$(git -C "$REPO_DIR" rev-parse main)}"
+}
+origin_file() { git -C "$ORIGIN_DIR" show "$1:$2" 2>/dev/null; } # <ветка> <путь>
+origin_commits() { git -C "$ORIGIN_DIR" rev-list --count "$1" 2>/dev/null; } # <ветка>
 assert_path_exists() { [ -e "$2" ] && case_pass "$1" || case_fail "$1" "нет пути $2"; }
 
 # ── контекст GitHub → EXPR_* ─────────────────────────────────────────────────

@@ -296,6 +296,23 @@ if group "propose: Build issue context"; then
   kill_sandbox
 fi
 
+# Ветка с закоммиченными артефактами в origin так, чтобы локальный клон о ней не знал:
+# ровно то состояние, в которое попадает шаг после actions/checkout (fetch-depth: 1,
+# только default-ветка). Пуш из REPO_DIR без удаления refs/remotes этот кейс не ловит.
+seed_branch_with_artifacts() { # <change> [содержимое proposal.md]
+  local br="openspec/$1"
+  git -C "$REPO_DIR" checkout -qB "$br" main
+  mkdir -p "$REPO_DIR/openspec/changes/$1"
+  printf '%s\n' "${2:-# proposal}" > "$REPO_DIR/openspec/changes/$1/proposal.md"
+  git -C "$REPO_DIR" add -A "openspec/changes/$1" >/dev/null
+  git -C "$REPO_DIR" commit -qm "docs(openspec): propose $1 [skip ci]"
+  git -C "$REPO_DIR" push -q origin "$br"
+  git -C "$REPO_DIR" checkout -q main
+  git -C "$REPO_DIR" branch -qD "$br"
+  git -C "$REPO_DIR" update-ref -d "refs/remotes/origin/$br"
+  rm -rf "$REPO_DIR/openspec/changes/$1"
+}
+
 # ── 6. propose: публикация вопросов вместо PR ────────────────────────────────
 if group "propose: Commit artifacts or publish questions"; then
   new_sandbox; wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-3
@@ -343,14 +360,16 @@ if group "propose: Commit artifacts or publish questions"; then
   assert_remote_branch "ветка улетела в origin" "openspec/issue-3"
   assert_no_comment "комментарий не публикуется"
 
-  # 6.5 ветка уже есть в origin (повторный /qoder propose) →checkout с origin и пуш
+  # 6.5 ветка уже есть в origin, но локального refs/remotes нет (живой прогон issue #4: шаг
+  # звал `checkout -b … origin/…` и падал rc 128 «is not a commit») → шаг обязан сделать fetch
   wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-again steps.agent.outputs.output_file=
-  git -C "$REPO_DIR" push -q origin "main:openspec/issue-again" 2>/dev/null
+  origin_branch_at "openspec/issue-again"
   mkdir -p "$REPO_DIR/openspec/changes/issue-again"
   printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-again/proposal.md"
   run_step propose "Commit artifacts or publish questions"
   assert_rc "повторный прогон поверх существующей ветки" 0 "$STEP_RC"
   assert_remote_branch "openspec/issue-again обновлена" "openspec/issue-again"
+  assert_contains "артефакты легли в ветку" "# proposal" "$(origin_file openspec/issue-again openspec/changes/issue-again/proposal.md)"
 
   # 6.6 каталог чанжа создан, но пустой и текста нет → отказ, а не зелёный прогон
   wf_defaults; setctx github.event_name=issues steps.meta.outputs.change=issue-empty steps.agent.outputs.output_file=
@@ -372,6 +391,35 @@ if group "propose: Commit artifacts or publish questions"; then
   assert_rc "пустой каталог с вопросом не красит джоб" 0 "$STEP_RC"
   assert_out "created=false (иначе следующий шаг откроет пустой PR)" created false
   assert_comment_contains "хозяин получает вопрос" "какой именно файл"
+
+  # 6.8 повторный прогон дал то же содержимое, что уже лежит в ветке: коммита нет, но ветка
+  # валидна → created=true, иначе шаги PR и отчёта пропустятся и issue останется без PR
+  kill_sandbox; new_sandbox; wf_defaults
+  setctx github.event_name=issues steps.meta.outputs.change=issue-same steps.agent.outputs.output_file=
+  seed_branch_with_artifacts issue-same
+  mkdir -p "$REPO_DIR/openspec/changes/issue-same"
+  printf '# proposal\n' > "$REPO_DIR/openspec/changes/issue-same/proposal.md"
+  before="$(origin_commits openspec/issue-same)"
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "идентичный повтор не красит джоб" 0 "$STEP_RC"
+  assert_out "created=true (PR открывается по существующей ветке)" created true
+  assert_eq "нового коммита нет" "$before" "$(origin_commits openspec/issue-same)"
+  assert_not_contains "и содержимое не задвоено (cp не лёг внутрь каталога)" "issue-same/issue-same" \
+    "$(git -C "$ORIGIN_DIR" ls-tree -r --name-only openspec/issue-same)"
+
+  # 6.9 повторный прогон с другим содержимым → коммит поверх ветки (без force)
+  kill_sandbox; new_sandbox; wf_defaults
+  setctx github.event_name=issues steps.meta.outputs.change=issue-v2 steps.agent.outputs.output_file=
+  seed_branch_with_artifacts issue-v2
+  mkdir -p "$REPO_DIR/openspec/changes/issue-v2"
+  printf '# proposal v2\n' > "$REPO_DIR/openspec/changes/issue-v2/proposal.md"
+  before="$(origin_commits openspec/issue-v2)"
+  run_step propose "Commit artifacts or publish questions"
+  assert_rc "обновлённые артефакты закоммичены" 0 "$STEP_RC"
+  assert_out "created=true" created true
+  assert_contains "в ветке лежат новые артефакты" "# proposal v2" "$(origin_file openspec/issue-v2 openspec/changes/issue-v2/proposal.md)"
+  # git в этом контуре не мокнут, поэтому факт пуша проверяется состоянием origin, а не CALLS_LOG
+  assert_eq "поверх ветки лёг ровно один коммит" "$((before + 1))" "$(origin_commits openspec/issue-v2)"
   kill_sandbox
 fi
 

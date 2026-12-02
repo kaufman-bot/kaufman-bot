@@ -71,6 +71,10 @@ ${IND}    echo \"::error::ввод задачи не дошёл до агент�
   "${IND}  if false; then
 ${IND}    echo \"::error::ввод задачи не дошёл до агента: ответ шаблоном шага прояснения команды opsx\""
 
+add_mut 'reuse ветки без fetch (origin/$BR нет в shallow-клоне — живой rc 128)' \
+  '            git fetch -q --no-tags origin "+refs/heads/$BR:refs/remotes/origin/$BR"' \
+  '            :'
+
 # ── Прогон суиты с подменённым воркфлоу ─────────────────────────────────────
 run_suite() { # <файл-воркфлоу> <лог>
   TMPDIR="$TMP" WF_FILE="$1" timeout 900 bash "$ROOT/tests/openspec-qoder/run-tests.sh" >"$2" 2>&1
