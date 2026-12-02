@@ -284,7 +284,9 @@ jobs:
             Задача: подготовить OpenSpec-предложение (propose) по GitHub issue #${{ github.event.issue.number }}: «${{ steps.meta.outputs.title }}».
             Работай строго по workflow-файлу .qoder/commands/opsx/propose.md (он же продублирован в
             ~/.qoder/commands/opsx/propose.md, он же слэш-команда /opsx:propose): сначала прочитай этот
-            файл целиком, затем выполни его шаги. Это явный запрос OpenSpec от хозяина репозитория.
+            файл целиком, затем выполни его шаги. Это явный запрос OpenSpec от хозяина репозитория;
+            проект уже инициализирован (openspec/ в корне, store не используется) — ветку
+            «спросить, как Proceed» не проходи, спрашивать про init/store не нужно.
             Имя чанжа (используй дословно): ${{ steps.meta.outputs.change }}
             Шаг «Understand the request and clarify material ambiguity» считается выполненным: запрос хозяина
             и весь контекст даны блоком «КОНТЕКСТ ISSUE» ниже. Не задавай уточняющих вопросов и не жди ответа —
@@ -511,7 +513,9 @@ jobs:
             ${{ steps.ctx.outputs.change }} (issue #${{ github.event.issue.number }}).
             Работай строго по workflow-файлу .qoder/commands/opsx/update.md (он же слэш-команда
             /opsx:update): сначала прочитай его целиком, затем выполни его шаги.
-            Это явный запрос OpenSpec от хозяина репозитория.
+            Это явный запрос OpenSpec от хозяина репозитория;
+            проект уже инициализирован (openspec/ в корне, store не используется) — ветку
+            «спросить, как Proceed» не проходи, спрашивать про init/store не нужно.
             Change name: ${{ steps.ctx.outputs.change }}
             Issue: #${{ github.event.issue.number }}
             Owner remark (this /qoder update comment): ${{ github.event.comment.body }}
@@ -519,6 +523,10 @@ jobs:
             ${{ steps.cmt.outputs.comments }}
             Revise the planning artifacts (specs/design/tasks) per the remark. Уточняющие вопросы не задавай:
             замечание хозяина и весь тред issue даны выше, шаг прояснения считается выполненным.
+            Подтверждение из шага «Confirm and apply» файла update.md тоже считается полученным: комментарий
+            хозяина в issue — это утверждение правок, а не черновик. Применяй правки к файлам в рабочем
+            дереве сразу, а перечень внесённого выведи последним сообщением; не заканчивай ответ просьбой
+            написать «да» и не оставляй артефакты неотредактированными.
             Write artifacts in Russian. Do not run git or `gh pr` commands.
             Не хватает деталей — прими разумное допущение и зафиксируй его в артефактах.
             Крайний случай: если правка объективно невозможна, ничего не меняй и последним сообщением выведи
@@ -538,7 +546,9 @@ jobs:
             планировать не нужно.
             Работай строго по workflow-файлу .qoder/commands/opsx/apply.md (он же слэш-команда
             /opsx:apply): сначала прочитай его целиком, затем выполни его шаги.
-            Это явный запрос OpenSpec от хозяина репозитория.
+            Это явный запрос OpenSpec от хозяина репозитория;
+            проект уже инициализирован (openspec/ в корне, store не используется) — ветку
+            «спросить, как Proceed» не проходи, спрашивать про init/store не нужно.
             Change name: ${{ steps.ctx.outputs.change }}
             Issue: #${{ github.event.issue.number }}
             Implement the tasks of this change considering the issue body and ALL comments above.
@@ -657,10 +667,14 @@ jobs:
             уже влит в основную ветку, решение хозяина выражено самим фактом мержа.
             Работай строго по workflow-файлу .qoder/commands/opsx/archive.md (он же слэш-команда
             /opsx:archive): сначала прочитай его целиком, затем выполни его шаги.
-            Это явный запрос OpenSpec от хозяина репозитория.
+            Это явный запрос OpenSpec от хозяина репозитория;
+            проект уже инициализирован (openspec/ в корне, store не используется) — ветку
+            «спросить, как Proceed» не проходи, спрашивать про init/store не нужно.
             Archive this change: move openspec/changes/${{ steps.ctx.outputs.change }}/ to
             openspec/changes/archive/ with the date prefix, and sync its delta specs into openspec/specs/.
-            Уточняющие вопросы не задавай и альтернатив не предлагай.
+            Уточняющие вопросы не задавай и альтернатив не предлагай. Подтверждение из шагов
+            archive.md («Prompt user for confirmation to continue») считается полученным: мерж PR —
+            это решение хозяина, перенос каталога и sync спеков выполняй сразу, не запрашивая ответа.
             Do not run git or `gh pr` commands.
 
       - name: Commit archive to main
