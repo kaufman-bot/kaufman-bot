@@ -1202,3 +1202,60 @@ before writing and ask how to proceed` (про `openspec init` / `--store`).
 (`Confirm and apply`, `Prompt user for confirmation to continue`, `ask how to proceed`) всё ещё
 есть в файлах команд; мутация «prompt update снова просит подтверждение» в
 `tests/openspec-qoder/mutation-check.sh` не даёт клаузуле молча исчезнуть.
+
+---
+
+<a id="whitelisted-git-add-drops-agent-output"></a>
+
+## Whitelist путей в `git add` теряет результат агента, а прогон остаётся зелёным
+
+**Symptom.** Живой `/qoder apply` в issue #4 (run 46894682705): джоб `success`, в issue —
+❓ «изменений по `/qoder apply` нет», в PR — ни одного нового файла, хотя агент файл создал
+(`hello-world.txt` в корне, видно по `Write` в логе шага агента).
+
+**Root cause.** Шаг коммита брал фиксированный список:
+`git add -A -- openspec backend frontend docs README.md` (он защищал от падения `git add` на
+несуществующем pathspec). Маршрут `apply` меняет **код репозитория**, а не только `openspec/`:
+всё вне списка остаётся untracked, `git diff --cached --quiet` говорит «изменений нет», и шаг
+уходит в ветку вопроса. Класс ошибки — любой «прогноз путей», куда агент может положить результат.
+
+**Fix / pattern.** Ставить всё дерево и полагаться на `.gitignore`:
+`git add -A -- . ':(exclude)opwork'` — `.` существует всегда, падения на отсутствующем pathspec
+нет; exclude-магия снимает сабмодуль (автоматизация не должна двигать gitlink). Проверить, что
+шум сборки реально игнорируется: `git check-ignore -q backend/test-results/e2e-junit.xml
+backend/node_modules frontend/dist backend/dist tmp/x`.
+
+**Boundary.** Любой шаг, который коммитит то, что создал агент/генератор. Для `propose` список
+оправдан — там результат заведомо в `openspec/changes/<change>/`, а лишние пути отрезали бы
+случайные правки агента. Закреплено кейсом «новый файл вне openspec/ коммичится»
+(`tests/openspec-qoder/run-tests.sh`) и мутацией «staging в command-джобе снова whitelist».
+
+---
+
+<a id="qodercli-empty-content-placeholder"></a>
+
+## `(empty content)` от qodercli проходит как «агент задал вопрос»
+
+**Symptom.** В issue публикуется ❓ «Агенту нужен ответ хозяина» с телом `(empty content)`;
+ответить на это невозможно, прогон при этом зелёный.
+
+**Root cause.** Когда финальное сообщение модели пустое, qodercli кладёт в `output_file`
+assistant-сообщение с текстом-заглушкой `(empty content)`. Проверка вида
+`[ -z "$qtext" ]` считает такой текст непустым, и дефект попадает в штатную ветку «вопрос
+хозяину» вместо красной «ни изменений, ни вопросов».
+
+**Fix / pattern.** Вырезать заглушку из извлечённого текста и тестировать пустоту по
+оставшемуся содержимому, а не по длине строки:
+
+```bash
+qtext="$(jq -Rr '…' "$AGENT_OUT" 2>/dev/null | tail -c 60000 | grep -vE "$EMPTY_ANSWER_RE" || true)"
+if [ -z "$(printf '%s' "$qtext" | tr -d '[:space:]')" ]; then … exit 1; fi
+```
+
+Регулярка — workflow-level `EMPTY_ANSWER_RE='^[[:space:]]*\(empty content\)[[:space:]]*$'`
+(точное совпадение со всей строкой, чтобы не съесть настоящий многострочный вопрос).
+
+**Boundary.** Любой парсинг `output_file`/stream-json из qodercli; заглушка относится к тексту
+ответа, а не к коду возврата — CLI завершается `exit 0`. Проверяется кейсами «заглушка
+(empty content) красит джоб» и «вопрос рядом с заглушкой — штатный исход» в
+`tests/openspec-qoder/run-tests.sh`, плюс tripwire на `EMPTY_ANSWER_RE` и двумя мутациями.
