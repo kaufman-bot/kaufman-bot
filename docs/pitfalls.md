@@ -1124,3 +1124,47 @@ README экшена прямо называет смену версии неже
 (`-p`, stdin/аргументы не интерактивны). Если экшен перейдёт на версию CLI с `ARGUMENTS`-фолбэком,
 контракт промпта (первая строка не `/…`) можно ослабить, но guard `LOST_INPUT_RE` оставлять:
 он отличает сломанный пайплайн от легитимного вопроса хозяина.
+
+---
+
+<a id="actions-ls-remote-without-tracking-ref"></a>
+
+## `ls-remote` видит ветку, а `checkout` с `origin/<ветка>` падает в клоне от actions/checkout
+
+**Symptom.** Шаг воркфлоу `.github/workflows/openspec-qoder.yml`
+(`Commit artifacts or publish questions`) на **повторном** прогоне issue падает с
+`fatal: 'origin/openspec/<change>' is not a commit and a branch 'openspec/<change>' cannot be
+created from it`, rc 128. Локальный контур `tests/openspec-qoder` при этом зелёный: там ветка
+создаётся пушем из того же клона. Живое воспроизведение — run 46877731594 (issue #4), второй
+прогон после того, как первый прогон ветку уже запушил, но упал на шаге PR.
+
+**Root cause.** `actions/checkout@v4` делает `fetch-depth: 1` и ход на default-ветку, поэтому в
+клоне есть только `refs/remotes/origin/main`. Проверка существования ветки через
+`git ls-remote --heads origin` смотрит **в сеть** и ветку видит, а `git checkout -b BR origin/BR`
+резолвит `origin/BR` **локально** — такого ref нет. Разрыв между «удалённо есть» и «локально
+есть remote-tracking ref» невидим в тестах, где клон полный и пуш обновляет `refs/remotes/*`.
+
+**Fix.** Между проверкой и checkout — явный fetch с refspec, и артефакты этого прогона
+переносить через снапшот (они untracked, а на найденной ветке те же пути уже закоммичены,
+поэтому checkout их не перенесёт, а `cp -a src dst` с существующим `dst` положит каталог
+вложенно — `openspec/changes/x/x/…`):
+
+```bash
+if git ls-remote --exit-code --heads origin "$BR" >/dev/null 2>&1; then
+  git fetch -q --no-tags origin "+refs/heads/$BR:refs/remotes/origin/$BR"
+  git checkout -q -B "$BR" "refs/remotes/origin/$BR"
+else
+  git checkout -q -b "$BR"
+fi
+```
+
+Отдельно зафиксирован исход «ветка есть, содержимое совпадает»: коммита нет, но `created=true`
+обязательно выставляется, иначе шаги `Open proposal PR` и `Report on issue` пропустятся и issue
+останется без PR при полностью зелёном джобе.
+
+**Boundary.** Любой шаг GitHub Actions, который решает «ветка существует?» по `ls-remote`/API и
+затем обращается к ней как к ref (`checkout`, `reset --hard`, `merge`). Не касается шаги, где
+`actions/checkout` вызван с `fetch-depth: 0` и `ref` нужной ветки. Регресс покрыт кейсами
+6.5/6.8/6.9 в `tests/openspec-qoder/run-tests.sh` (хелперы `origin_branch_at`,
+`seed_branch_with_artifacts` заводят ветку в origin так, чтобы клон о ней не знал) и мутацией
+«reuse ветки без fetch» в `tests/openspec-qoder/mutation-check.sh`.

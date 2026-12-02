@@ -121,7 +121,31 @@ Repository **Settings → Secrets and variables → Actions → New repository s
 Создайте лейбл в репозитории (Issues → Labels → New label) с точным именем
 `openspec:propose`. Им хозяин помечает issue, с которого начать пропозал.
 
-### 4. Branch protection для `main` (нужен прямой push архива)
+### 4. Право Actions создавать PR
+
+Шаг `Open proposal PR` зовёт `gh pr create` под токеном `github-actions` (`secrets.GITHUB_TOKEN`).
+Без разрешения политика репозитория отклоняет вызов, и прогон падает на шаге 9:
+
+```
+pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests
+```
+
+**Settings → Actions → General → Workflow permissions** (репозиторий):
+
+- переключатель — **Read and write permissions**;
+- чекбокс — **Allow GitHub Actions to create and approve pull requests** → включить, внизу **Save**.
+
+Если чекбокс задизейблен с пометкой, что настройка управляется организацией, сначала включите его
+на уровне орги ([org Settings → Actions → General](https://github.com/organizations/kaufman-bot/settings/actions)),
+затем вернитесь на страницу репозитория — организация только разрешает, на репозитории флаг
+ставится отдельно. Проверить без UI:
+
+```bash
+gh api repos/kaufman-bot/kaufman-bot/actions/permissions/workflow \
+  --jq .can_approve_pull_request_reviews   # должно быть true
+```
+
+### 5. Branch protection для `main` (нужен прямой push архива)
 
 Маршрут `archive` пушит коммит `[skip ci]` напрямую в `main`. Если на `main` включён
 branch protection (защитный rule):
@@ -133,7 +157,7 @@ branch protection (защитный rule):
 - Запасной вариант без прямого push — открыть archive-PR вместо коммита в `main`
   (см. «Альтернатива: archive через PR» ниже).
 
-### 5. Модель агента (по умолчанию Efficient)
+### 6. Модель агента (по умолчанию Efficient)
 
 Модель фиксируется одной переменной в воркфлоу:
 
@@ -222,7 +246,7 @@ bash-логика `.github/workflows/openspec-qoder.yml` покрывается 
 `gh`/`npm`/`openspec` с локальным bare-репозиторием вместо `origin` и изолированным `HOME`.
 
 ```bash
-bash tests/openspec-qoder/run-tests.sh                  # вся суита (227 проверок)
+bash tests/openspec-qoder/run-tests.sh                  # вся суита (236 проверок)
 bash tests/openspec-qoder/run-tests.sh --filter propose # одна группа по подстроке
 bash tests/openspec-qoder/mutation-check.sh             # тесты не вакуумные
 ```
