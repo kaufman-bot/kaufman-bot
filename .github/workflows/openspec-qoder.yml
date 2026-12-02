@@ -63,6 +63,11 @@ env:
   # Если агент выдал его — это дефект автоматизации, а не вопрос хозяину: джоб обязан
   # покраснеть, а не постить этот текст в issue.
   LOST_INPUT_RE: 'What (specific )?change do you want to work on|Describe what you want to build or fix|[Ww]hich change (do you|shall|should)'
+  # Заглушка qodercli вместо пустого финального сообщения: поток содержит assistant-сообщение
+  # с текстом «(empty content)». Для воркфлоу это то же самое, что пустой вывод — иначе
+  # «нет ни изменений, ни вопросов» уходит хозяину как ❓ с просьбой ответить на несуществующий
+  # вопрос (живой прогон `/qoder apply` в issue #4, run 46894682705).
+  EMPTY_ANSWER_RE: '^[[:space:]]*\(empty content\)[[:space:]]*$'
 
 jobs:
   # ── Общий гейт: хозяин + секрет + маршрутизация события в команду ─────────────
@@ -324,8 +329,8 @@ jobs:
           # краснить джоб, иначе прогон остаётся «зелёным», а в issue уходит бесполезный текст.
           ask_owner() { # $1 — что именно не сделано (для ::error::)
             local qtext qbody
-            qtext="$(agent_text)"
-            if [ -z "$qtext" ]; then
+            qtext="$(agent_text | grep -vE "$EMPTY_ANSWER_RE" || true)"
+            if [ -z "$(printf '%s' "$qtext" | tr -d '[:space:]')" ]; then
               echo "::error::$1: агент не вывел ни текста, ни артефактов — проверь prompt шага 'Run Qoder agent (propose)'"
               post "⚠️ **Агент не создал артефакты и не задал вопросов** (чанж \`$CHANGE\`). Ответ в issue не требуется — нужен разбор прогона."
               exit 1
@@ -574,15 +579,19 @@ jobs:
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          # pathspec, которого нет в репо, валит `git add` — добавляем только существующие директории
-          paths=()
-          for p in openspec backend frontend docs README.md; do [ -e "$p" ] && paths+=("$p"); done
-          git add -A -- "${paths[@]}"
+          # /qoder apply меняет код репозитория, а не только openspec/: живой прогон
+          # `/qoder apply` в issue #4 создал hello-world.txt в корне, whitelist-пути его не
+          # захватили, шаг решил «изменений нет», и реализация потерялась при зелёном джобе.
+          # Берём всё дерево: .gitignore отсекает node_modules/dist/test-results. В сабмодуле
+          # opwork изменения не коммитим — двигать gitlink automation не должна.
+          git add -A -- . ':(exclude)opwork'
           if git diff --cached --quiet; then
-            qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
+            # «(empty content)» — заглушка qodercli вместо пустого финального сообщения: без
+            # фильтра она проходит проверку на непустой текст, и в issue уходит ❓ без вопроса.
+            qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 | grep -vE "$EMPTY_ANSWER_RE" || true)"
             # Тот же класс дефектов, что и в propose: пустой вывод и шаблонный вопрос
             # про «какой чанж» означают, что ввод до агента не дошёл, — красним джоб.
-            if [ -z "$qtext" ]; then
+            if [ -z "$(printf '%s' "$qtext" | tr -d '[:space:]')" ]; then
               echo "::error::агент не внёс изменений и не задал вопросов — проверь prompt шага 'Run Qoder agent ($ROUTE)'"
               gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
                 -f body="⚠️ **Нет ни изменений, ни вопросов** по \`/qoder $ROUTE\`. Ответ в issue не требуется — нужен разбор прогона."
