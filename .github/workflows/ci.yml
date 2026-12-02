@@ -98,3 +98,34 @@ jobs:
           name: Jest Test Report
           path: frontend/test-results/junit.xml
           reporter: jest-junit
+
+  # Операционные bash-скрипты (start/stop, pre-commit): тот же класс дефектов, что и в
+  # Actions-воркфлоу — «тихо зелёный» при падении форматтера и вечное ожидание
+  # недостающего контейнера. Сеть, docker и npm не используются: двойники в PATH.
+  ops-scripts:
+    name: Ops scripts (bash)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run bash suite
+        run: bash tests/ops-scripts/run-tests.sh
+      - name: Mutation check (тесты не вакуумные)
+        run: bash tests/ops-scripts/mutation-check.sh
+
+  # Bash-логика e2e-prod.yml: тот же класс, что и в openspec-контуре, но проверяется
+  # ещё и совпадение харнесса с окружением раннера (working-directory, флаги bash).
+  e2e-prod-workflow:
+    name: e2e-prod workflow (bash)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run bash suite
+        run: bash tests/e2e-prod/run-tests.sh
+      - name: Mutation check (тесты не вакуумные)
+        run: bash tests/e2e-prod/mutation-check.sh
