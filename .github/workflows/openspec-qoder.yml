@@ -346,20 +346,42 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if git ls-remote --exit-code --heads origin "openspec/$CHANGE" >/dev/null 2>&1; then
-            git checkout -b "openspec/$CHANGE" "origin/openspec/$CHANGE"
+          BR="openspec/$CHANGE"
+          # actions/checkout делает shallow-клон только default-ветки: ls-remote удалённую ветку
+          # видит, а refs/remotes/origin/$BR в клоне нет (живой прогон issue #4: «fatal:
+          # 'origin/openspec/…' is not a commit»). Поэтому ветку сначала качаем явным refspec'ом.
+          # Артефакты этого прогона при этом untracked — их сохраняет снапшот, иначе checkout их
+          # не перенесёт (файлы с теми же путями уже есть на найденной ветке).
+          snap="$(mktemp -d)"
+          cp -a "openspec/changes/$CHANGE" "$snap/"
+          rm -rf "openspec/changes/$CHANGE"
+          if git ls-remote --exit-code --heads origin "$BR" >/dev/null 2>&1; then
+            git fetch -q --no-tags origin "+refs/heads/$BR:refs/remotes/origin/$BR"
+            git checkout -q -B "$BR" "refs/remotes/origin/$BR"
+            reused=yes
           else
-            git checkout -b "openspec/$CHANGE"
+            git checkout -q -b "$BR"
+            reused=no
           fi
+          mkdir -p openspec/changes
+          # каталог с ветки уже существует — без rm -rf cp положит снапшот вложенно
+          rm -rf "openspec/changes/$CHANGE"
+          cp -a "$snap/$CHANGE" "openspec/changes/$CHANGE"
           git add -A "openspec/changes/$CHANGE"
           if git diff --cached --quiet; then
-            # каталог есть, но коммитить нечего: PR открывать не за чем, иначе шаг PR упадёт на пустой ветке
-            ask_owner 'каталог чанжа создан, но пуст (артефакты не записаны)'
-            exit 0
+            if [ "$reused" = yes ]; then
+              # повторный прогон дал то же содержимое: на ветке чанж уже закоммичен, PR открывается по ней
+              echo "created=true" >> "$GITHUB_OUTPUT"
+            else
+              # каталог есть, но коммитить нечего: PR открывать не за чем, иначе шаг PR упадёт на пустой ветке
+              ask_owner 'каталог чанжа создан, но пуст (артефакты не записаны)'
+              exit 0
+            fi
+          else
+            echo "created=true" >> "$GITHUB_OUTPUT"
+            git commit -m "docs(openspec): propose $CHANGE (issue #${ISSUE}) [skip ci]"
+            git push origin "$BR"
           fi
-          echo "created=true" >> "$GITHUB_OUTPUT"
-          git commit -m "docs(openspec): propose $CHANGE (issue #${ISSUE}) [skip ci]"
-          git push origin "openspec/$CHANGE"
 
       - name: Open proposal PR
         if: steps.commit.outputs.created == 'true'
