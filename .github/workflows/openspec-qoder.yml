@@ -56,6 +56,13 @@ env:
   OPENSPEC_VERSION: '1.16.0'
   PROPOSE_LABEL: 'openspec:propose'
   CHANGE_MARKER: 'OpenSpec-Change'
+  # Вопрос шага 1 команды propose — дословная цитата из .qoder/commands/opsx/propose.md;
+  # факультативный «specific» взят из перефразировки живого прогона issue #3.
+  # Ветки update/apply/archive не имеют фиксированной фразы, но они всегда получают имя
+  # чанжа в prompt, поэтому любой вопрос «какой чанж» — тоже потеря ввода.
+  # Если агент выдал его — это дефект автоматизации, а не вопрос хозяину: джоб обязан
+  # покраснеть, а не постить этот текст в issue.
+  LOST_INPUT_RE: 'What (specific )?change do you want to work on|Describe what you want to build or fix|[Ww]hich change (do you|shall|should)'
 
 jobs:
   # ── Общий гейт: хозяин + секрет + маршрутизация события в команду ─────────────
@@ -216,7 +223,22 @@ jobs:
           # tr разворачивает переводы строки в пробелы; $(...) срезает только \n,
           # поэтому завершающий пробел и двойные пробелы убираем sed'ом.
           title="$(gh api "repos/$REPO/issues/$ISSUE" --jq .title | tr '\n\r\t' '   ' | sed -E 's/ {2,}/ /g; s/^ +//; s/ +$//')"
-          slug="$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]' \
+          # Кириллицу транслитерируем ДО очистки слогообразователем: sed 's/[^a-z0-9]+/-/g'
+          # выбрасывает все не-latin байты, поэтому заголовок «Создать в корне текстовый
+          # файл» давал пустой slug и чанж получал имя issue-N вместо осмысленного.
+          # `y///` тут непригоден: он побайтовый, а кириллица в UTF-8 двухбайтовая,
+          # поэтому правила идут посимвольно через alternation.
+          translit() {
+            sed -E \
+              -e 's/щ|Щ/shch/g; s/ж|Ж/zh/g; s/х|Х/kh/g; s/ц|Ц/ts/g; s/ч|Ч/ch/g; s/ш|Ш/sh/g' \
+              -e 's/ы|Ы/y/g; s/й|Й/y/g; s/я|Я/ya/g; s/ю|Ю/yu/g; s/ё|Ё/e/g; s/э|Э/e/g' \
+              -e 's/ь|Ь//g; s/ъ|Ъ//g' \
+              -e 's/а|А/a/g; s/б|Б/b/g; s/в|В/v/g; s/г|Г/g/g; s/д|Д/d/g; s/е|Е/e/g' \
+              -e 's/з|З/z/g; s/и|И/i/g; s/к|К/k/g; s/л|Л/l/g; s/м|М/m/g; s/н|Н/n/g' \
+              -e 's/о|О/o/g; s/п|П/p/g; s/р|Р/r/g; s/с|С/s/g; s/т|Т/t/g; s/у|У/u/g' \
+              -e 's/ф|Ф/f/g'
+          }
+          slug="$(printf '%s' "$title" | translit | tr '[:upper:]' '[:lower:]' \
                   | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//; s/-+/-/g' | cut -c1-60 | sed -E 's/-+$//')"
           [ -n "$slug" ] || slug="issue-$ISSUE"
           case "$slug" in *[!0-9]*) : ;; *) slug="change-$slug" ;; esac
@@ -253,8 +275,16 @@ jobs:
           qoder_personal_access_token: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
           qodercli_version: ${{ env.QODERCLI_VERSION }}
           flags: '--model ${{ env.QODER_MODEL }} --yolo'
+          # Промпт НЕ начинается со слэш-команды: на pinned 0.1.18 (дефолт qoder-action)
+          # аргументы слэш-команды до модели не доходят. В живых логах issue #3 и #4 агент
+          # получил тело команды (её .md), но не имя чанжа, не запреты и не контекст issue —
+          # и ответил шаблонным вопросом шага 1. Команду подключаем явной просьбой прочитать
+          # её файл, а не слэш-вызовом: тогда весь вход лежит в теле сообщения.
           prompt: |
-            /opsx:propose ${{ steps.meta.outputs.title }} (GitHub issue #${{ github.event.issue.number }}) — вводные уточнения уже даны ниже
+            Задача: подготовить OpenSpec-предложение (propose) по GitHub issue #${{ github.event.issue.number }}: «${{ steps.meta.outputs.title }}».
+            Работай строго по workflow-файлу .qoder/commands/opsx/propose.md (он же продублирован в
+            ~/.qoder/commands/opsx/propose.md, он же слэш-команда /opsx:propose): сначала прочитай этот
+            файл целиком, затем выполни его шаги. Это явный запрос OpenSpec от хозяина репозитория.
             Имя чанжа (используй дословно): ${{ steps.meta.outputs.change }}
             Шаг «Understand the request and clarify material ambiguity» считается выполненным: запрос хозяина
             и весь контекст даны блоком «КОНТЕКСТ ISSUE» ниже. Не задавай уточняющих вопросов и не жди ответа —
@@ -281,19 +311,37 @@ jobs:
           AGENT_OUT: ${{ steps.agent.outputs.output_file }}
         run: |
           set -euo pipefail
-          # Вопрос хозяину = штатный исход: комментарий в issue вместо PR.
-          ask_owner() { # $1 — заглушка, если агент не вывел ни одного текста
+          agent_text() {
+            jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true
+          }
+          post() { # $1 — тело комментария в issue
+            gh api -X POST "repos/$REPO/issues/$ISSUE/comments" -f body="$1"
+          }
+          # Настоящий вопрос хозяина = штатный исход: комментарий в issue вместо PR.
+          # Пустой вывод и шаблонный вопрос шага 1 — дефекты автоматизации: они обязаны
+          # краснить джоб, иначе прогон остаётся «зелёным», а в issue уходит бесполезный текст.
+          ask_owner() { # $1 — что именно не сделано (для ::error::)
             local qtext qbody
-            qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
-            [ -n "$qtext" ] || qtext="$1"
+            qtext="$(agent_text)"
+            if [ -z "$qtext" ]; then
+              echo "::error::$1: агент не вывел ни текста, ни артефактов — проверь prompt шага 'Run Qoder agent (propose)'"
+              post "⚠️ **Агент не создал артефакты и не задал вопросов** (чанж \`$CHANGE\`). Ответ в issue не требуется — нужен разбор прогона."
+              exit 1
+            fi
+            if printf '%s' "$qtext" | grep -qE "$LOST_INPUT_RE"; then
+              # qtext в аннотацию не подставляем: переводы строки ломают синтаксис ::error::
+              echo "::error::ввод задачи не дошёл до агента: ответ шаблоном шага 1 команды propose (совпал с LOST_INPUT_RE)"
+              post "⚠️ **Агент не получил ввод задачи** (чанж \`$CHANGE\` не создан): ответил шаблонным вопросом шага 1 команды \`/opsx:propose\`. Это дефект автоматизации — отвечать в issue не нужно, смотри лог прогона."
+              exit 1
+            fi
             # shellcheck disable=SC2016  # backticks в тексте комментария — literal, не экспансия
             qbody="$(printf '❓ **Агенту нужен ответ хозяина** (чанж `%s` не создан):\n\n%s\n\n---\nОтветьте комментарием `/qoder propose <ваши ответы>` — цикл продолжится с учётом ответов.\n' "$CHANGE" "$qtext")"
-            gh api -X POST "repos/$REPO/issues/$ISSUE/comments" -f body="$qbody"
+            post "$qbody"
             echo "created=false" >> "$GITHUB_OUTPUT"
           }
 
           if [ ! -d "openspec/changes/$CHANGE" ]; then
-            ask_owner '(агент не создал артефакты и не задал вопросов — проверь лог прогона)'
+            ask_owner 'чанж не создан'
             exit 0
           fi
           git config user.name 'github-actions[bot]'
@@ -306,7 +354,7 @@ jobs:
           git add -A "openspec/changes/$CHANGE"
           if git diff --cached --quiet; then
             # каталог есть, но коммитить нечего: PR открывать не за чем, иначе шаг PR упадёт на пустой ветке
-            ask_owner '(каталог чанжа создан, но пуст — артефакты не записаны, коммитить нечего)'
+            ask_owner 'каталог чанжа создан, но пуст (артефакты не записаны)'
             exit 0
           fi
           echo "created=true" >> "$GITHUB_OUTPUT"
@@ -437,14 +485,18 @@ jobs:
           qodercli_version: ${{ env.QODERCLI_VERSION }}
           flags: '--model ${{ env.QODER_MODEL }} --yolo'
           prompt: |
-            /opsx:update Change ${{ steps.ctx.outputs.change }} — правка артефактов по замечанию хозяина ниже
+            Задача: по замечанию хозяина отредактировать planning-артефакты OpenSpec-чанжа
+            ${{ steps.ctx.outputs.change }} (issue #${{ github.event.issue.number }}).
+            Работай строго по workflow-файлу .qoder/commands/opsx/update.md (он же слэш-команда
+            /opsx:update): сначала прочитай его целиком, затем выполни его шаги.
+            Это явный запрос OpenSpec от хозяина репозитория.
             Change name: ${{ steps.ctx.outputs.change }}
             Issue: #${{ github.event.issue.number }}
             Owner remark (this /qoder update comment): ${{ github.event.comment.body }}
             Full issue comment thread for context:
             ${{ steps.cmt.outputs.comments }}
             Revise the planning artifacts (specs/design/tasks) per the remark. Уточняющие вопросы не задавай:
-            замечание хозяина и весь тред issue даны ниже, шаг прояснения считается выполненным.
+            замечание хозяина и весь тред issue даны выше, шаг прояснения считается выполненным.
             Write artifacts in Russian. Do not run git or `gh pr` commands.
             Не хватает деталей — прими разумное допущение и зафиксируй его в артефактах.
             Крайний случай: если правка объективно невозможна, ничего не меняй и последним сообщением выведи
@@ -459,14 +511,19 @@ jobs:
           qodercli_version: ${{ env.QODERCLI_VERSION }}
           flags: '--model ${{ env.QODER_MODEL }} --yolo'
           prompt: |
-            /opsx:apply Change ${{ steps.ctx.outputs.change }} — реализуй задачи чанжа, контекст ниже
+            Задача: реализовать задачи OpenSpec-чанжа ${{ steps.ctx.outputs.change }}
+            (issue #${{ github.event.issue.number }}) — реализация по уже утверждённому плану, заново
+            планировать не нужно.
+            Работай строго по workflow-файлу .qoder/commands/opsx/apply.md (он же слэш-команда
+            /opsx:apply): сначала прочитай его целиком, затем выполни его шаги.
+            Это явный запрос OpenSpec от хозяина репозитория.
             Change name: ${{ steps.ctx.outputs.change }}
             Issue: #${{ github.event.issue.number }}
-            Implement the tasks of this change considering the issue body and ALL comments below.
+            Implement the tasks of this change considering the issue body and ALL comments above.
             Full issue comment thread:
             ${{ steps.cmt.outputs.comments }}
             Follow the project .agents/skills rules. Mark completed tasks in tasks.md. Do not run git
-            or `gh pr` commands. Уточняющие вопросы не задавай — контекст задачи дан ниже, шаг прояснения
+            or `gh pr` commands. Уточняющие вопросы не задавай — контекст задачи дан выше, шаг прояснения
             считается выполненным; спорные детали реализуй по разумному допущению и отметь их в отчёте.
             Крайний случай: если реализация объективно невозможна, ничего не меняй и последним сообщением выведи
             нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует их в issue.
@@ -491,7 +548,20 @@ jobs:
           git add -A -- "${paths[@]}"
           if git diff --cached --quiet; then
             qtext="$(jq -Rr 'fromjson? | select(.type=="assistant" and .subtype=="message") | .message.content[]? | select(.type=="text") | .text' "$AGENT_OUT" 2>/dev/null | tail -c 60000 || true)"
-            [ -n "$qtext" ] || qtext='(агент не внёс изменений и не задал вопросов — проверь лог прогона)'
+            # Тот же класс дефектов, что и в propose: пустой вывод и шаблонный вопрос
+            # про «какой чанж» означают, что ввод до агента не дошёл, — красним джоб.
+            if [ -z "$qtext" ]; then
+              echo "::error::агент не внёс изменений и не задал вопросов — проверь prompt шага 'Run Qoder agent ($ROUTE)'"
+              gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+                -f body="⚠️ **Нет ни изменений, ни вопросов** по \`/qoder $ROUTE\`. Ответ в issue не требуется — нужен разбор прогона."
+              exit 1
+            fi
+            if printf '%s' "$qtext" | grep -qE "$LOST_INPUT_RE"; then
+              echo "::error::ввод задачи не дошёл до агента: ответ шаблоном шага прояснения команды opsx"
+              gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+                -f body="⚠️ **Агент не получил ввод задачи** по \`/qoder $ROUTE\`: переспрашивает, какую задачу делать, хотя имя чанжа и контекст были в prompt. Это дефект автоматизации — отвечать в issue не нужно."
+              exit 1
+            fi
             # shellcheck disable=SC2016  # backticks в тексте комментария — literal, не экспансия
             qbody="$(printf '❓ **Агенту нужен ответ хозяина** (изменений по `/qoder %s` нет):\n\n%s\n\n---\nОтветьте комментарием `/qoder %s <ваши ответы>` — цикл продолжится с учётом ответов.\n' "$ROUTE" "$qtext" "$ROUTE")"
             gh api -X POST "repos/$REPO/issues/$ISSUE/comments" -f body="$qbody"
@@ -561,10 +631,14 @@ jobs:
           qodercli_version: ${{ env.QODERCLI_VERSION }}
           flags: '--model ${{ env.QODER_MODEL }} --yolo'
           prompt: |
-            /opsx:archive Change ${{ steps.ctx.outputs.change }} — выполни архивирование без вопросов
+            Задача: заархивировать OpenSpec-чанж ${{ steps.ctx.outputs.change }} — связанный с ним PR
+            уже влит в основную ветку, решение хозяина выражено самим фактом мержа.
+            Работай строго по workflow-файлу .qoder/commands/opsx/archive.md (он же слэш-команда
+            /opsx:archive): сначала прочитай его целиком, затем выполни его шаги.
+            Это явный запрос OpenSpec от хозяина репозитория.
             Archive this change: move openspec/changes/${{ steps.ctx.outputs.change }}/ to
             openspec/changes/archive/ with the date prefix, and sync its delta specs into openspec/specs/.
-            Уточняющие вопросы не задавай: PR уже смёржен, решение хозяина выражено самим фактом мержа.
+            Уточняющие вопросы не задавай и альтернатив не предлагай.
             Do not run git or `gh pr` commands.
 
       - name: Commit archive to main
@@ -576,6 +650,15 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add -A openspec
-          if git diff --cached --quiet; then echo "Nothing to archive."; exit 0; fi
+          if git diff --cached --quiet; then
+            # Каталог чанжа на месте + ни одного изменения = агент ничего не сделал. Молчаливый
+            # exit 0 здесь означал бы зелёный прогон при несработанном архиве.
+            if [ -d "openspec/changes/$CHANGE" ]; then
+              echo "::error::чанж $CHANGE не заархивирован: каталог на месте, изменений в openspec нет"
+              exit 1
+            fi
+            echo "Нечего архивировать: чанжа $CHANGE уже нет в openspec/changes."
+            exit 0
+          fi
           git commit -m "chore(openspec): archive $CHANGE [skip ci]"
           git push origin "HEAD:$BASE"
