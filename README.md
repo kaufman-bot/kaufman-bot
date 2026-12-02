@@ -266,20 +266,21 @@ kaufman-bot/
 AI-агента **не** является источником истины: клон + `README` + `docs/` +
 `.agents/skills/` достаточны, чтобы продолжить работу с любой машины.
 
-| Где что искать                                                                                                           | Файл                                           |
-| ------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------- |
-| Топология Nest-модуля, URL/версионирование, плагинная система и outbox, ServeStatic в prod                               | [`docs/architecture.md`](docs/architecture.md) |
-| Порты, Docker, PM2, `.env`, Prisma CLI, уровни MCP, `opwork`-сабмодуль                                                   | [`docs/environment.md`](docs/environment.md)   |
-| Наборы тестов, OpenAPI SDK workflow, Playwright, конвенции fixture-hygiene                                               | [`docs/testing.md`](docs/testing.md)           |
-| Воспроизведённые баги с root cause (Nest multi-provider, supertest ESM, GitHub Actions gitlink, PM2 npm-wrapper, …)      | [`docs/pitfalls.md`](docs/pitfalls.md)         |
-| ADR-lite: «почему выбрано именно это», alternatives, expiry conditions                                                   | [`docs/decisions.md`](docs/decisions.md)       |
-| Детали чата, плагинов бота, inline-кнопок, Telegram-моста и домена такси (эндпоинты, снимки, валидации)                  | [`backend/README.md`](backend/README.md)       |
-| UI чата и консоли: бейджи каналов доставки, цитаты, цвета идентичности, экраны админки такси                             | [`frontend/README.md`](frontend/README.md)     |
-| Отложенный долг с якорями в коде                                                                                         | [`BACKLOG.md`](BACKLOG.md)                     |
-| Жёсткие правила для агента и контрибьюторов (migrations-only, DTO/Swagger, e2e hygiene, topology, service split, memory) | [`.agents/skills/`](.agents/skills)            |
-| OpenSpec-контекст, видимый воркфлоу                                                                                      | [`openspec/config.yaml`](openspec/config.yaml) |
-| Поведенческие спецификации выпущенных возможностей                                                                       | [`openspec/specs/`](openspec/specs)            |
-| Активные и архивные изменения (proposal / design / tasks / delta)                                                        | [`openspec/changes/`](openspec/changes)        |
+| Где что искать                                                                                                           | Файл                                                                 |
+| ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| Топология Nest-модуля, URL/версионирование, плагинная система и outbox, ServeStatic в prod                               | [`docs/architecture.md`](docs/architecture.md)                       |
+| Порты, Docker, PM2, `.env`, Prisma CLI, уровни MCP, `opwork`-сабмодуль                                                   | [`docs/environment.md`](docs/environment.md)                         |
+| Наборы тестов, OpenAPI SDK workflow, Playwright, конвенции fixture-hygiene                                               | [`docs/testing.md`](docs/testing.md)                                 |
+| Воспроизведённые баги с root cause (Nest multi-provider, supertest ESM, GitHub Actions gitlink, PM2 npm-wrapper, …)      | [`docs/pitfalls.md`](docs/pitfalls.md)                               |
+| Настройка OpenSpec-автоматизации в GitHub Actions (issues → Qoder-агент → PR → автоархив)                                | [`docs/openspec-github-actions.md`](docs/openspec-github-actions.md) |
+| ADR-lite: «почему выбрано именно это», alternatives, expiry conditions                                                   | [`docs/decisions.md`](docs/decisions.md)                             |
+| Детали чата, плагинов бота, inline-кнопок, Telegram-моста и домена такси (эндпоинты, снимки, валидации)                  | [`backend/README.md`](backend/README.md)                             |
+| UI чата и консоли: бейджи каналов доставки, цитаты, цвета идентичности, экраны админки такси                             | [`frontend/README.md`](frontend/README.md)                           |
+| Отложенный долг с якорями в коде                                                                                         | [`BACKLOG.md`](BACKLOG.md)                                           |
+| Жёсткие правила для агента и контрибьюторов (migrations-only, DTO/Swagger, e2e hygiene, topology, service split, memory) | [`.agents/skills/`](.agents/skills)                                  |
+| OpenSpec-контекст, видимый воркфлоу                                                                                      | [`openspec/config.yaml`](openspec/config.yaml)                       |
+| Поведенческие спецификации выпущенных возможностей                                                                       | [`openspec/specs/`](openspec/specs)                                  |
+| Активные и архивные изменения (proposal / design / tasks / delta)                                                        | [`openspec/changes/`](openspec/changes)                              |
 
 Правило переноса и карта «kind → location»:
 [`.agents/skills/agent-memory-policy/SKILL.md`](.agents/skills/agent-memory-policy/SKILL.md).
@@ -1241,6 +1242,18 @@ JUnit-отчёты публикуются шагом `dorny/test-reporter` (`rep
 
 Прогоны не параллелятся (`concurrency.group: e2e-prod`), потому что занимают
 порты 3000/5432/29000 на хосте раннера.
+
+### `openspec-qoder.yml` — OpenSpec-цикл через issues (Qoder Agent)
+
+Переносит `propose → update/apply → archive` из IDE в GitHub: навешивание лейбла
+`openspec:propose` на issue создаёт чанж и отдельный PR, комментарии
+`/qoder update …` и `/qoder apply` правят артефакты и генерят реализацию в том же PR,
+а слияние PR в `main` автоматически архивирует чанж. Все ветки запускаются только по
+действиям хозяина репозитория (`author_association == 'OWNER'`) и используют
+фиксированную модель Qoder (`--model`, по умолчанию тир `Efficient`).
+
+Полная настройка (GitHub App `qoderai`, секрет `QODER_PERSONAL_ACCESS_TOKEN`, лейбл,
+branch protection для прямого push архива) — в [`docs/openspec-github-actions.md`](docs/openspec-github-actions.md).
 
 ---
 

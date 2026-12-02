@@ -1,0 +1,429 @@
+name: OpenSpec Qoder Automation
+
+# Автоматизация OpenSpec-цикла (propose → update/apply → archive) через Qoder CLI
+# в GitHub Actions. Управляется issues и комментариями хозяина репозитория.
+#   - навесил лейбл openspec:propose на issue  → создан change + открыт PR
+#   - комментарий "/qoder update <замечание>"  → артефакты чанжа обновлены в PR
+#   - комментарий "/qoder apply"               → реализация задач чанжа в PR
+#   - смёржил связанный PR в main              → чанж заархивирован в main ([skip ci])
+# Полный цикл и настройка: docs/openspec-github-actions.md
+on:
+  issues:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Smoke-режим: проверить тулинг без вызова агента/расхода кредитов'
+        required: false
+        default: 'tooling'
+        type: choice
+        options: [tooling]
+      model:
+        description: 'Тир модели Qoder для агента'
+        required: false
+        default: 'efficient'
+        type: choice
+        options: [efficient, auto, performance, ultimate]
+
+# Одна очередь на issue/PR, без отмена на лету (иначе полупуш).
+concurrency:
+  group: openspec-qoder-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+# Запись в git/PR/issue нужна для всех веток. id-token — для авторизации qoder-action.
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  id-token: write
+
+env:
+  # Единая точка смены модели; переопределяется при workflow_dispatch.
+  QODER_MODEL: ${{ github.event.inputs.model || 'efficient' }}
+  QODERCLI_VERSION: '0.1.18'
+  OPENSPEC_VERSION: '1.16.0'
+  PROPOSE_LABEL: 'openspec:propose'
+  CHANGE_MARKER: 'OpenSpec-Change'
+
+jobs:
+  # ── Общий гейт: хозяин + секрет + маршрутизация события в команду ─────────────
+  preflight:
+    name: Preflight (owner + config gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      route: ${{ steps.gate.outputs.route }}
+      reason: ${{ steps.gate.outputs.reason }}
+    steps:
+      - name: Evaluate gate
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          ISSUE_ASSOC: ${{ github.event.issue.author_association }}
+          COMMENT_ASSOC: ${{ github.event.comment.author_association }}
+          PR_ASSOC: ${{ github.event.pull_request.author_association }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          LABEL: ${{ github.event.label.name }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          IS_PR_COMMENT: ${{ github.event.issue.pull_request != null }}
+          TOKEN: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+        run: |
+          set -euo pipefail
+          route=''
+          reason='no matching OpenSpec command'
+
+          # Подкоманда /qoder в начале тела комментария (с учётом кавычек).
+          qoder_sub() {
+            local b
+            b="$(printf '%s' "$COMMENT_BODY" | sed -E 's/^[[:space:]]*//')"
+            case "$b" in
+              /qoder[[:space:]]+update*) echo update ;;
+              /qoder[[:space:]]+apply*) echo apply ;;
+              /qoder*) echo unknown ;;
+              *) echo none ;;
+            esac
+          }
+
+          case "$EVENT" in
+            issues)
+              if [ "$ISSUE_ASSOC" = 'OWNER' ] && [ "$LABEL" = "$PROPOSE_LABEL" ]; then
+                route='propose'
+                reason='owner labeled issue with openspec:propose'
+              else
+                reason='issues event not owner+propose-label (assoc='"$ISSUE_ASSOC"', label='"$LABEL"')'
+              fi
+              ;;
+            issue_comment)
+              if [ "$IS_PR_COMMENT" = 'true' ]; then
+                reason='comment is on a PR, not an issue'
+              elif [ "$COMMENT_ASSOC" != 'OWNER' ]; then
+                reason='comment author is not the repo owner (assoc='"$COMMENT_ASSOC"')'
+              else
+                sub="$(qoder_sub)"
+                if [ "$sub" = 'update' ] || [ "$sub" = 'apply' ]; then
+                  route="$sub"
+                  reason="owner ran /qoder $sub"
+                else
+                  reason="comment is not an owner /qoder update|apply command (parsed: $sub)"
+                fi
+              fi
+              ;;
+            pull_request)
+              if [ "$PR_MERGED" = 'true' ] && [ "$PR_ASSOC" = 'OWNER' ]; then
+                if printf '%s' "$PR_BODY" | grep -qE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+"; then
+                  route='archive'
+                  reason='owner merged a change-linked PR'
+                else
+                  reason='merged PR has no OpenSpec-Change marker'
+                fi
+              else
+                reason='PR not merged by owner or lacks change marker (merged='"$PR_MERGED"', assoc='"$PR_ASSOC"')'
+              fi
+              ;;
+            workflow_dispatch)
+              route=''
+              reason="manual ${INPUT_MODE:-tooling} smoke run (no agent command)"
+              ;;
+          esac
+
+          # Блокируем запуск агента без настроенного токена.
+          if [ -n "$route" ] && [ -z "$TOKEN" ]; then
+            reason='route selected but secret QODER_PERSONAL_ACCESS_TOKEN is empty'
+            route=''
+          fi
+
+          echo "route=$route" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "Resolved route: '${route:-<none>}' — $reason"
+
+      - name: Tooling smoke (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@v4
+      - name: Tooling smoke steps
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          node --version
+          gh --version
+          npm i -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
+          openspec --version
+          echo "QODER_MODEL=$QODER_MODEL"
+          echo "Smoke OK: тулинг ставится; агент не вызывался (кредиты не потрачены)."
+
+  # ── propose: issue с лейблом → change + отдельный PR ─────────────────────────
+  propose:
+    name: Propose change from issue
+    needs: preflight
+    if: needs.preflight.outputs.route == 'propose'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - name: Resolve change name from issue title
+        id: meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ISSUE: ${{ github.event.issue.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          title="$(gh api "repos/$REPO/issues/$ISSUE" --jq .title)"
+          slug="$(printf '%s' "$title" | tr '[:upper:]' '[:lower:]' \
+                  | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//; s/-+/-/g' | cut -c1-60 | sed -E 's/-+$//')"
+          [ -n "$slug" ] || slug="issue-$ISSUE"
+          case "$slug" in *[!0-9]*) : ;; *) slug="change-$slug" ;; esac
+          echo "change=$slug" >> "$GITHUB_OUTPUT"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          echo "Derived change name: $slug"
+
+      - name: Install OpenSpec CLI
+        run: npm i -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
+
+      - name: Run Qoder agent (propose)
+        uses: QoderAI/qoder-action@v0
+        with:
+          qoder_personal_access_token: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          qodercli_version: ${{ env.QODERCLI_VERSION }}
+          flags: '--model ${{ env.QODER_MODEL }}'
+          prompt: |
+            /opsx:propose
+            Change name (use verbatim, kebab-case): ${{ steps.meta.outputs.change }}
+            Source GitHub issue: #${{ github.event.issue.number }} — ${{ steps.meta.outputs.title }}
+            Issue body is available via the `gh` CLI. Do not run git or `gh pr` commands; only create
+            and populate the planning artifacts under openspec/changes/${{ steps.meta.outputs.change }}/.
+            Write all OpenSpec artifacts in Russian.
+
+      - name: Commit artifacts to a new branch
+        env:
+          CHANGE: ${{ steps.meta.outputs.change }}
+        run: |
+          set -euo pipefail
+          if [ ! -d "openspec/changes/$CHANGE" ]; then
+            echo "::error::agent created no change dir openspec/changes/$CHANGE"; exit 1
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -b "openspec/$CHANGE"
+          git add "openspec/changes/$CHANGE"
+          git commit -m "docs(openspec): propose $CHANGE (issue #${{ github.event.issue.number }}) [skip ci]"
+          git push origin "openspec/$CHANGE"
+
+      - name: Open proposal PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANGE: ${{ steps.meta.outputs.change }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if gh pr list --repo "$REPO" --head "openspec/$CHANGE" --state all --json number --jq '.[0].number' | grep -q .; then
+            echo "PR already exists for openspec/$CHANGE; skipping create"; exit 0
+          fi
+          body_file="$(mktemp)"
+          printf 'Closes #%s\n%s: %s\n\nСформировано Qoder-агентом по лейблу %s.\n\nДальнейшие команды в комментариях issue:\n- /qoder update <замечание> — править артефакты\n- /qoder apply — сгенерить реализацию\n' \
+            "$ISSUE" "$CHANGE_MARKER" "$CHANGE" "$PROPOSE_LABEL" > "$body_file"
+          gh pr create --repo "$REPO" --base "$DEFAULT_BRANCH" --head "openspec/$CHANGE" \
+            --title "docs(openspec): propose $CHANGE" --body-file "$body_file"
+
+      - name: Report on issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          CHANGE: ${{ steps.meta.outputs.change }}
+        run: |
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+            -f body="🤖 OpenSpec propose готов: чанж \`$CHANGE\`, PR: $(gh pr view --repo "$REPO" --head "openspec/$CHANGE" --json url --jq .url)"
+
+  # ── command: /qoder update|apply в комментарии issue ─────────────────────────
+  command:
+    name: Apply /qoder comment command
+    needs: preflight
+    if: needs.preflight.outputs.route == 'update' || needs.preflight.outputs.route == 'apply'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Resolve linked proposal PR
+        id: ctx
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          json="$(gh pr list --repo "$REPO" --state open --json number,headRefName,body --limit 100 \
+                  | jq --arg issue "$ISSUE" '[ .[] | select((.body // "") | test("Closes #" + $issue + "([^0-9]|$)")) ] | .[0] // empty')"
+          if [ -z "$json" ] || [ "$json" = "null" ]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          number="$(jq -r .number <<<"$json")"
+          head="$(jq -r .headRefName <<<"$json")"
+          change="$(jq -r .body <<<"$json" | grep -oE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | awk '{print $2}' | head -1)"
+          {
+            echo "found=true"
+            echo "pr=$number"
+            echo "head=$head"
+            echo "change=$change"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Report missing PR
+        if: steps.ctx.outputs.found != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+            -f body="⚠️ Нет открытого PR, связанного с этим issue. Сначала навесьте лейбл \`$PROPOSE_LABEL\` (или снимите и наденьте снова), чтобы создать пропозал."
+
+      - name: Checkout PR head branch
+        if: steps.ctx.outputs.found == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ctx.outputs.head }}
+
+      - name: Install OpenSpec CLI
+        if: steps.ctx.outputs.found == 'true'
+        run: npm i -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
+
+      - name: Build issue context
+        if: steps.ctx.outputs.found == 'true'
+        id: cmt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          {
+            echo 'comments<<QODER_COMMENTS_EOF'
+            gh api "repos/$REPO/issues/$ISSUE/comments" --paginate \
+              --jq '.[] | "— " + (.user.login // "?") + " (" + (.created_at // "?") + "):\n" + (.body // "")'
+            echo 'QODER_COMMENTS_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Run Qoder agent (update)
+        if: steps.ctx.outputs.found == 'true' && needs.preflight.outputs.route == 'update'
+        uses: QoderAI/qoder-action@v0
+        with:
+          qoder_personal_access_token: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          qodercli_version: ${{ env.QODERCLI_VERSION }}
+          flags: '--model ${{ env.QODER_MODEL }}'
+          prompt: |
+            /opsx:update
+            Change name: ${{ steps.ctx.outputs.change }}
+            Issue: #${{ github.event.issue.number }}
+            Owner remark (this /qoder update comment): ${{ github.event.comment.body }}
+            Full issue comment thread for context:
+            ${{ steps.cmt.outputs.comments }}
+            Revise the planning artifacts (specs/design/tasks) per the remark. Write artifacts in Russian.
+            Do not run git or `gh pr` commands.
+
+      - name: Run Qoder agent (apply)
+        if: steps.ctx.outputs.found == 'true' && needs.preflight.outputs.route == 'apply'
+        uses: QoderAI/qoder-action@v0
+        with:
+          qoder_personal_access_token: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          qodercli_version: ${{ env.QODERCLI_VERSION }}
+          flags: '--model ${{ env.QODER_MODEL }}'
+          prompt: |
+            /opsx:apply
+            Change name: ${{ steps.ctx.outputs.change }}
+            Issue: #${{ github.event.issue.number }}
+            Implement the tasks of this change considering the issue body and ALL comments below.
+            Full issue comment thread:
+            ${{ steps.cmt.outputs.comments }}
+            Follow the project .agents/skills rules. Mark completed tasks in tasks.md. Do not run git
+            or `gh pr` commands.
+
+      - name: Commit changes to PR head
+        if: steps.ctx.outputs.found == 'true'
+        env:
+          HEAD: ${{ steps.ctx.outputs.head }}
+          ROUTE: ${{ needs.preflight.outputs.route }}
+          ISSUE: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A openspec backend frontend docs README.md
+          if git diff --cached --quiet; then
+            echo "No staged changes to commit."; exit 0
+          fi
+          git commit -m "chore(openspec): $ROUTE #$ISSUE [skip ci]"
+          git push origin "HEAD:$HEAD"
+
+      - name: Report on issue
+        if: steps.ctx.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          ROUTE: ${{ needs.preflight.outputs.route }}
+          PR: ${{ steps.ctx.outputs.pr }}
+        run: |
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+            -f body="🤖 \`/qoder $ROUTE\` выполнено. Изменения в PR #$(gh pr view "$PR" --repo "$REPO" --json number --jq .number)."
+
+  # ── archive: связанный PR влит в main → архив чанжа прямым коммитом ───────────
+  archive:
+    name: Archive change on merge
+    needs: preflight
+    if: needs.preflight.outputs.route == 'archive'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Read change marker from merged PR
+        id: ctx
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          change="$(printf '%s' "$PR_BODY" | grep -oE "${CHANGE_MARKER}:[[:space:]]*[A-Za-z0-9._-]+" | awk '{print $2}' | head -1)"
+          if [ -z "$change" ]; then echo "::error::no OpenSpec-Change marker in PR body"; exit 1; fi
+          echo "change=$change" >> "$GITHUB_OUTPUT"
+          echo "Archiving change: $change"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+
+      - name: Install OpenSpec CLI
+        run: npm i -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
+
+      - name: Run Qoder agent (archive)
+        uses: QoderAI/qoder-action@v0
+        with:
+          qoder_personal_access_token: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          qodercli_version: ${{ env.QODERCLI_VERSION }}
+          flags: '--model ${{ env.QODER_MODEL }}'
+          prompt: |
+            /opsx:archive
+            Change name: ${{ steps.ctx.outputs.change }}
+            Archive this change: move openspec/changes/${{ steps.ctx.outputs.change }}/ to
+            openspec/changes/archive/ with the date prefix, and sync its delta specs into openspec/specs/.
+            Do not run git or `gh pr` commands.
+
+      - name: Commit archive to main
+        env:
+          CHANGE: ${{ steps.ctx.outputs.change }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A openspec
+          if git diff --cached --quiet; then echo "Nothing to archive."; exit 0; fi
+          git commit -m "chore(openspec): archive $CHANGE [skip ci]"
+          git push origin "HEAD:$BASE"
