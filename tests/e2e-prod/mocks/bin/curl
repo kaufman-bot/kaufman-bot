@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Двойник curl для tests/e2e-prod. Режимы (через окружение шага):
+#   CURL_MODE=ok      каждый запрос успешен
+#   CURL_MODE=fail    backend не отвечает никогда
+#   CURL_MODE=after   вызовы до CURL_OK_AFTER падают, с него — успешны
+# Номер вызова хранится в файле $CURL_POS (общая схема с двойником docker из ops-контура).
+set -uo pipefail
+printf 'curl %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+n=0
+if [ -n "${CURL_POS:-}" ]; then
+  [ -f "$CURL_POS" ] && n="$(cat "$CURL_POS")"
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$CURL_POS"
+fi
+case "${CURL_MODE:-fail}" in
+  ok) exit 0 ;;
+  after)
+    if [ "$n" -ge "${CURL_OK_AFTER:-1}" ]; then exit 0; fi
+    exit 22
+    ;;
+  *) exit 22 ;;
+esac

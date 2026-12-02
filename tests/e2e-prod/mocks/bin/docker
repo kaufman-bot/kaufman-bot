@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Двойник docker для e2e-контура: `docker compose …` логируется и ничего не делает.
+# DOCKER_MODE=fail имитирует недоступный демон (шаг диагностики обязан остаться зелёным).
+set -uo pipefail
+printf 'docker %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+[ "${DOCKER_MODE:-ok}" = fail ] && exit 1
+exit 0

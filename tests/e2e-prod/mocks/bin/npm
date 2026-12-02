@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Двойник npm: логирует вызов вместе с каталогом, из которого он сделан
+# («@backend», «@frontend», «@repo»), — так тест видит, что шаг отработал в
+# working-directory из YAML, а не в корне репозитория. NPM_MODE=fail имитирует
+# отсутствующий скрипт или упавшую сборку.
+set -uo pipefail
+printf 'npm %s @%s\n' "$*" "$(basename "$PWD")" >> "${CALLS_LOG:-/dev/null}"
+[ "${NPM_MODE:-ok}" = fail ] && exit 127
+exit 0

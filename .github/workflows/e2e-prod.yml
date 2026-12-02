@@ -40,6 +40,13 @@ jobs:
           ref: ${{ inputs.backend_branch }}
 
       - name: Overlay frontend/ from ${{ inputs.frontend_branch }}
+        # Значения workflow_dispatch приходят из формы запуска, поэтому подаются через
+        # env, а не подстановкой `${{ }}` в тело run: одинарные кавычки вокруг
+        # `${{ inputs.frontend_branch }}` не защищают — апостроф в имени ветки
+        # закрывает кавычку и превращает остаток в shell-код.
+        env:
+          BACKEND_REF: ${{ inputs.backend_branch }}
+          FRONTEND_REF: ${{ inputs.frontend_branch }}
         # Второй actions/checkout на вложенный путь запускает `git submodule foreach`
         # и падает (exit 128) на любом ref, где gitlink opwork/ не описан в .gitmodules
         # — а такие ветки/теги тут selectable. Поэтому frontend/ накладывается из того
@@ -47,7 +54,7 @@ jobs:
         # без submodule-обходов и одной network-операцией меньше.
         run: |
           set -euo pipefail
-          fe='${{ inputs.frontend_branch }}'
+          fe="$FRONTEND_REF"
           ref=refs/remotes/e2e-frontend
 
           if ! git fetch --no-tags --depth=1 origin "+refs/heads/${fe}:${ref}" &&
@@ -66,7 +73,7 @@ jobs:
 
           {
             echo "## E2E Prod"
-            echo "- backend/  ← \`${{ inputs.backend_branch }}\` ($(git rev-parse --short HEAD))"
+            echo "- backend/  ← \`${BACKEND_REF}\` ($(git rev-parse --short HEAD))"
             echo "- frontend/ ← \`${fe}\` ($(git rev-parse --short "${ref}"))"
           } >>"$GITHUB_STEP_SUMMARY"
 
@@ -198,6 +205,9 @@ jobs:
         if: >-
           always() &&
           (steps.backend_e2e.outcome == 'failure' || steps.frontend_e2e.outcome == 'failure')
+        env:
+          BACKEND_OUTCOME: ${{ steps.backend_e2e.outcome }}
+          FRONTEND_OUTCOME: ${{ steps.frontend_e2e.outcome }}
         run: |
-          echo "::error::e2e failed — backend: ${{ steps.backend_e2e.outcome }}, frontend: ${{ steps.frontend_e2e.outcome }}"
+          echo "::error::e2e failed — backend: $BACKEND_OUTCOME, frontend: $FRONTEND_OUTCOME"
           exit 1

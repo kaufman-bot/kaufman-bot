@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Двойник npx: логирует вызов и каталог; NPX_MODE=fail имитирует недоступный пакет
+# (на шаге диагностики это не должно красить джоб — там стоит `set +e`).
+set -uo pipefail
+printf 'npx %s @%s\n' "$*" "$(basename "$PWD")" >> "${CALLS_LOG:-/dev/null}"
+[ "${NPX_MODE:-ok}" = fail ] && exit 1
+exit 0

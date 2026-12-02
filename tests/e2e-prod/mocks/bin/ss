@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Двойник ss: печатает слушателя на :3000 только при SS_MODE=listen, иначе пусто.
+# Так проверяется и ветка «порт слушается», и ветка «nothing listening».
+set -uo pipefail
+printf 'ss %s\n' "$*" >> "${CALLS_LOG:-/dev/null}"
+if [ "${SS_MODE:-empty}" = listen ]; then
+  printf 'LISTEN 0  4096  0.0.0.0:3000  0.0.0.0:*  users:(("node",pid=4242,fd=20))\n'
+fi
+exit 0
