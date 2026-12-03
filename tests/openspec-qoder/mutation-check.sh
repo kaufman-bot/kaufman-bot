@@ -108,6 +108,14 @@ add_mut 'архивный коммит снова с [skip ci] (main остаё�
   '          git commit -m "chore(openspec): archive $CHANGE"' \
   '          git commit -m "chore(openspec): archive $CHANGE [skip ci]"'
 
+add_mut 'CLI-шаг архива теряет --json (сводка totals не собирается)' \
+  '          out="$(openspec archive "$CHANGE" --yes --json)"' \
+  '          out="$(openspec archive "$CHANGE" --yes)"'
+
+add_mut 'сводка CLI-шага не пишется в GITHUB_OUTPUT (не доходит до отчёта issue)' \
+  '          echo "summary=$summary" >> "$GITHUB_OUTPUT"' \
+  '          : # summary не публикуется (мутант)'
+
 add_mut 'коммит propose снова с [skip ci]' \
   '            git commit -m "$ctype(openspec): propose $CHANGE (issue #${ISSUE})"' \
   '            git commit -m "$ctype(openspec): propose $CHANGE (issue #${ISSUE}) [skip ci]"'

@@ -10,13 +10,13 @@
 
 ## Модель событий
 
-| Действие хозяина                          | Событие GitHub           | Маршрут (`route`) | Что делает агент                       |
-| ----------------------------------------- | ------------------------ | ----------------- | -------------------------------------- |
-| Навесил лейбл `openspec:propose` на issue | `issues: labeled`        | `propose`         | `/opsx:propose` → чанж + новый PR      |
-| Комментарий `/qoder propose <ответы>`     | `issue_comment: created` | `propose`         | перезапуск пропозала с ответами        |
-| Комментарий `/qoder update <замечание>`   | `issue_comment: created` | `update`          | `/opsx:update` → правит артефакты в PR |
-| Комментарий `/qoder apply`                | `issue_comment: created` | `apply`           | `/opsx:apply` → реализация задач в PR  |
-| Смёржил связанный PR в `main`             | `pull_request: closed`   | `archive`         | `/opsx:archive` → архив в `main`       |
+| Действие хозяина                          | Событие GitHub           | Маршрут (`route`) | Что делает агент                        |
+| ----------------------------------------- | ------------------------ | ----------------- | --------------------------------------- |
+| Навесил лейбл `openspec:propose` на issue | `issues: labeled`        | `propose`         | `/opsx:propose` → чанж + новый PR       |
+| Комментарий `/qoder propose <ответы>`     | `issue_comment: created` | `propose`         | перезапуск пропозала с ответами         |
+| Комментарий `/qoder update <замечание>`   | `issue_comment: created` | `update`          | `/opsx:update` → правит артефакты в PR  |
+| Комментарий `/qoder apply`                | `issue_comment: created` | `apply`           | `/opsx:apply` → реализация задач в PR   |
+| Смёржил связанный PR в `main`             | `pull_request: closed`   | `archive`         | `openspec archive` CLI → архив в `main` |
 
 Все маршруты гейтятся джобом `preflight`: задача запускается **только** если событие
 создал хозяин репозитория (`author_association == 'OWNER'` **или** роль `admin` на
@@ -102,8 +102,7 @@ Headless-режим qodercli (`-p`) не может задавать вопро�
 
 ## Контракт промпта агента
 
-Промпт каждого шага-агента строится по четырём правилам и одному обратному контракту —
-всё это проверяется
+Промпт каждого шага-агента строится по пяти правилам — всё это проверяется
 [`tests/openspec-qoder/run-tests.sh`](../tests/openspec-qoder) (группа «промпты агента»):
 
 1. **Первая непустая строка — не slash-команда.** На запиненном `qodercli 0.1.18` аргументы
@@ -119,19 +118,27 @@ Headless-режим qodercli (`-p`) не может задавать вопро�
    закрывает их все явным текстом:
    - `update` → шаг `Confirm and apply`: комментарий хозяина в issue **уже** является
      подтверждением, правки пишутся в рабочее дерево сразу, их перечень — последнее сообщение;
-   - `archive` → `Prompt user for confirmation to continue`: решением хозяина считается сам
-     факт мержа PR;
    - `propose` → ветка `clarify material ambiguity` (контекст дан блоком «КОНТЕКСТ ISSUE»);
-   - все четыре → ветка `Explicit OpenSpec request → ask how to proceed` про `openspec init`
+   - все три → ветка `Explicit OpenSpec request → ask how to proceed` про `openspec init`
      и `--store`: репозиторий инициализирован, `openspec/` в корне, store не используется.
      Заголовки гейтов закреплены tripwire-ассертами: суита проверяет, что названные в промпте
      шаги действительно есть в `.qoder/commands/opsx/*.md`. Перезагенерирует их `openspec` CLI и
      назовёт иначе — тест покраснеет и напомнит синхронизировать промпт.
+     (Маршрут `archive` агентных промптов не имеет вовсе: он выполняется шагом
+     `openspec archive --yes --json` — интерактивное подтверждение гасится флагом, решение
+     хозяина выражено самим фактом мержа PR.)
 5. **Обратный контракт ответа (propose).** Финальное сообщение агента заканчивается
    машиночитаемой строкой `COMMIT-TYPE: <тип>` — из неё берётся тип коммита и заголовка PR
    (см. «Тип итогового коммита»). Это единственные данные, которые агент возвращает воркфлоу
    кроме файлов и текста вопроса: строка вырезается из ❓-комментария, в артефактах OpenSpec не
    дублируется, а всё вне `COMMIT_TYPES` уходит в фолбэк `feat`.
+6. **Экономный режим.** Клауза во всех четырёх промптах запрещает агенту работу, не относящуюся
+   к задаче: запуск тестовых контуров CI-автоматизации (`tests/*/run-tests.sh`,
+   `mutation-check.sh`, actionlint-контейнеры) и, в propose, чтение `.github/workflows/`/
+   `tests/` и перечитывание только что записанных файлов. Единственная разрешённая проверка
+   артефактов — `openspec validate`. Без клаузы агент «проявлял инициативу»: в живых прогонах
+   apply съедал до 8 из 15 минут на mutation-check в раннере, propose читал сам воркфлоу
+   (≈800 строк) и перечитывал записанное (см. D18).
 
 Имя чанжа выводится из заголовка issue: транслитерация кириллицы (`translit()` в шаге
 `Resolve change name`), затем kebab-case, обрезка до 60 символов, префикс `change-` если
@@ -191,13 +198,22 @@ gh api repos/kaufman-bot/kaufman-bot/actions/permissions/workflow \
 
 ### 5. Branch protection для `main` (нужен прямой push архива)
 
-Маршрут `archive` пушит коммит напрямую в `main`. Если на `main` включён
-branch protection (защитный rule):
+Маршрут `archive` пушит коммит напрямую в `main` от имени `github-actions[bot]`
+(GITHUB_TOKEN). Настройка выполнена 2026-12-03 через REST API и проверена живым
+прогоном (архив `pomenyay-soderzhimoe`: коммит `d3b6b66` влетел в `main`, лейбл
+снят, ✅-отчёт опубликован):
 
-- **Settings → Branches → `main`**: включите
-  _«Allow specified actors to bypass required checks»_ либо
-  _«Restrict who can push to matching branches»_ → разрешите push для приложения
-  qoderai / для аккаунта-хозяина, иначе архивный push отклоняется.
+- встроенного бота нельзя добавить ни в allow-list классической защиты (список
+  принимает только установленные GitHub-приложения — API возвращает 200, но молча
+  отбрасывает `github-actions`), ни в bypass-лист ruleset'а (GITHUB_TOKEN — не
+  актор), поэтому push-ограничения `restrictions` на `main` сняты: пушить
+  напрямую может владелец и workflow-бот этого репозитория;
+- запреты сохранены: force-push и удаление `main` запрещены — бот может лишь
+  fast-forward-коммит архива. Жёсткий allow-list при необходимости даст свой
+  GitHub App с contents:write (в allow-list/bypass) или PAT хозяина в
+  archive-джобе;
+- галка «Block creations» через REST API не ставится (API игнорирует поле) —
+  при желании включается вручную в Settings → Branches → `main`.
 - Запасной вариант без прямого push — открыть archive-PR вместо коммита в `main`
   (см. «Альтернатива: archive через PR» ниже).
 
@@ -244,10 +260,13 @@ env:
 5. **Вслейте PR в `main`** → воркфлоу поймёт `pull_request: closed` + `merged=true`, проверит,
    что смёржил именно хозяин (`merged_by` через API — автор PR роли не играет: в штатном
    потоке это `github-actions[bot]` без прав), и запустит `Archive change on merge`:
-   перенесёт `openspec/changes/<change>/` в
-   `openspec/changes/archive/<date>-<change>/`, синхронизирует дельты в `openspec/specs/`
-   и запушит коммит `chore(openspec): archive <change>` в `main`. Итоговый комментарий в
-   issue отмечает завершение и снимает лейбл `openspec:in-progress`.
+   шаг `openspec archive <change> --yes --json` сам проверит задачи, синхронизирует дельты в
+   `openspec/specs/`, перенесёт `openspec/changes/<change>/` в
+   `openspec/changes/archive/<date>-<change>/` и запушит коммит
+   `chore(openspec): archive <change>` в `main` — агент не вызывается, кредиты не тратятся
+   (живой замер: агентный маршрут стоил ~3 минуты на каждый мерж). Итоговый комментарий в
+   issue отмечает завершение, снимает лейбл `openspec:in-progress` и содержит сводку дельт
+   (`openspec archive: sync: ADDED …, MODIFIED …, REMOVED …, RENAMED …`).
    Авто-мерж ботом не предусмотрен (решение хозяина): шага мержа в воркфлоу нет, и не стоит
    его добавлять с `GITHUB_TOKEN` — события от него не создают новых прогонов воркфлоу,
    архив не сработал бы вовсе; PAT-мерж из джобы убрал бы ревью перед вливанием.
