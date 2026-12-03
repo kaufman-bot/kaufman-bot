@@ -236,7 +236,8 @@ fi
 
 # ── 3. доставка команд агенту ────────────────────────────────────────────────
 if group "Provision Qoder commands"; then
-  for job in propose command archive; do
+  # archive-джоба перешла на прямой openspec CLI (5.21) и команды не доставляет.
+  for job in propose command; do
     new_sandbox; wf_defaults
     run_step "$job" "Provision Qoder commands"
     assert_rc "$job: копирование прошло" 0 "$STEP_RC"
@@ -863,6 +864,30 @@ OpenSpec-Change: issue-3"
   kill_sandbox
 fi
 
+# ── 11b. archive: CLI-шаг вместо агента ──────────────────────────────────────
+if group "archive: Archive change (openspec CLI)"; then
+  new_sandbox; wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs.change=issue-3
+  # мок openspec до установки отвечает 127 — как в раннере без npm i -g
+  run_step archive "Install OpenSpec CLI"
+  assert_rc "openspec установлен" 0 "$STEP_RC"
+  run_step archive "Archive change (openspec CLI)"
+  assert_rc "CLI-архив зелёный" 0 "$STEP_RC"
+  assert_call "вызов с --yes --json" "openspec archive issue-3 --yes --json"
+  assert_out "сводка totals в выходе шага" summary "sync: ADDED 1, MODIFIED 0, REMOVED 0, RENAMED 0"
+
+  # сводка CLI-шага попадает в итоговый комментарий на issue
+  wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs.change=issue-3 \
+    steps.ctx.outputs.issue=3 github.event.pull_request.base.ref=main \
+    env.IN_PROGRESS_LABEL=openspec:in-progress \
+    'steps.archive.outputs.summary=sync: ADDED 1, MODIFIED 0, REMOVED 0, RENAMED 0'
+  clear_comments
+  run_step archive "Report archive on issue"
+  assert_rc "итог со сводкой зелёный" 0 "$STEP_RC"
+  assert_call "лейбл снят" "issues/3/labels/openspec:in-progress"
+  assert_comment_contains "сводка totals в комментарии" "openspec archive: sync: ADDED 1"
+  kill_sandbox
+fi
+
 # ── 12. установка OpenSpec CLI во всех трёх джобах ───────────────────────────
 if group "установка OpenSpec CLI"; then
   new_sandbox; wf_defaults
@@ -916,11 +941,12 @@ if group "промпты агента"; then
 
   # Регресс живого прогона issue #3/#4: qodercli 0.1.18 не доносит аргументы слэш-команды
   # до модели, поэтому промпт обязан быть самодостаточным текстом, а не вызовом /opsx:*.
+  # (archive-джоба перешла на openspec CLI — агентного промпта больше нет.)
   prompt_body() { # $1 — .with агент-шага: тело `prompt: |` без ведущего отступа
     render "$1" | awk '/^prompt: *\|/ {f=1; next} f' | sed -E 's/^  //'
   }
   for j in "propose/07__run-qoder-agent-propose" "command/08__run-qoder-agent-update" \
-           "command/09__run-qoder-agent-apply" "archive/06__run-qoder-agent-archive"; do
+           "command/09__run-qoder-agent-apply"; do
     first="$(prompt_body "$WORK_DIR/$j.with" | awk 'NF {print; exit}')"
     case "$first" in
       /*) case_fail "$j: промпт не начинается со слэш-команды" "первая строка: $first" ;;
@@ -935,10 +961,8 @@ if group "промпты агента"; then
   assert_contains "update: тред комментариев в промпте" "переделай приёмку" "$p_update"
   p_apply="$(render "$WORK_DIR/command"/09__run-qoder-agent-apply.with)"
   assert_contains "apply: имя чанжа в промпте" "Change name: issue-3" "$p_apply"
-  p_archive="$(render "$WORK_DIR/archive"/06__run-qoder-agent-archive.with)"
-  assert_contains "archive: чанж из маркера" "openspec/changes/issue-3/" "$p_archive"
   for j in "propose/07__run-qoder-agent-propose" "command/08__run-qoder-agent-update" \
-           "command/09__run-qoder-agent-apply" "archive/06__run-qoder-agent-archive"; do
+           "command/09__run-qoder-agent-apply"; do
     assert_contains "$j: вызов с --yolo (без него headless висит на подтверждении)" \
       "--yolo" "$(render "$WORK_DIR/$j.with")"
   done
@@ -948,27 +972,38 @@ if group "промпты агента"; then
   # Причина не в уточняющем вопросе, а в интерактивном гейте самой команды («Confirm and apply»,
   # «Prompt user for confirmation to continue»): в headless некому подтверждать, поэтому промпт
   # обязан объявлять подтверждение полученным.
-  for j in "command/08__run-qoder-agent-update" "archive/06__run-qoder-agent-archive"; do
-    assert_contains "$j: гейт подтверждения объявлен пройденным" \
-      "считается полученным" "$(prompt_body "$WORK_DIR/$j.with")"
-  done
+  assert_contains "update: гейт подтверждения объявлен пройденным" \
+    "считается полученным" "$(prompt_body "$WORK_DIR/command/08__run-qoder-agent-update.with")"
   assert_contains "update: правки применяются сразу, без просьбы «да»" \
     "Применяй правки к файлам в рабочем" "$(prompt_body "$WORK_DIR/command/08__run-qoder-agent-update.with")"
   # Tripwire: формулировки привязаны к реальным шагам генерируемых команд — если openspec CLI
-  # перепишет update.md/archive.md и назовёт гейт иначе, промпт станет слепым.
+  # перепишет update.md и назовёт гейт иначе, промпт станет слепым.
   assert_file_contains "гейт есть в команде update" "Confirm and apply" \
     "$REPO_ROOT/.qoder/commands/opsx/update.md"
-  assert_file_contains "гейт есть в команде archive" "Prompt user for confirmation to continue" \
-    "$REPO_ROOT/.qoder/commands/opsx/archive.md"
   # Ветка «Explicit OpenSpec request → stop and ask how to proceed» тоже интерактивная: проект
   # уже инициализирован, спрашивать про init/store не у кого.
   for j in "propose/07__run-qoder-agent-propose" "command/08__run-qoder-agent-update" \
-           "command/09__run-qoder-agent-apply" "archive/06__run-qoder-agent-archive"; do
+           "command/09__run-qoder-agent-apply"; do
     assert_contains "$j: ветка init/store закрыта" "проект уже инициализирован" \
       "$(prompt_body "$WORK_DIR/$j.with")"
   done
   assert_file_contains "ветка init/store есть в команде propose" "ask how to proceed" \
     "$REPO_ROOT/.qoder/commands/opsx/propose.md"
+
+  # Экономный режим (живые прогоны: apply гонял run-tests.sh + mutation-check.sh + actionlint
+  # в раннере — до 8 минут из 15; propose читал сам воркфлоу и перечитывал записанные файлы).
+  for j in "propose/07__run-qoder-agent-propose" "command/08__run-qoder-agent-update" \
+           "command/09__run-qoder-agent-apply"; do
+    assert_contains "$j: экономный режим объявлен" "Экономный режим" \
+      "$(prompt_body "$WORK_DIR/$j.with")"
+  done
+  for j in "command/08__run-qoder-agent-update" "command/09__run-qoder-agent-apply"; do
+    assert_contains "$j: запрет контуров CI назван по именам" "mutation-check" \
+      "$(prompt_body "$WORK_DIR/$j.with")"
+  done
+  p_propose_body="$(prompt_body "$WORK_DIR/propose/07__run-qoder-agent-propose.with")"
+  assert_contains "propose: запрет чтения CI-конфигов" "Не читай .github/workflows/" "$p_propose_body"
+  assert_contains "propose: запрет перечитывания записанного" "не перечитывай" "$p_propose_body"
 
   # Tripwire: детект потерянного ввода привязан к живой фразе из файла команды. Если OpenSpec
   # перезапишет propose.md и фраза уйдёт, guard в воркфлоу станет слепым.

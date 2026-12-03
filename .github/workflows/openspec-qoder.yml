@@ -338,6 +338,9 @@ jobs:
             Не хватает деталей — это не повод спрашивать: прими разумные допущения и запиши их в раздел
             «Допущения» файла proposal.md.
             Не выполняй git и gh pr команды; только создай и заполни файлы чанжа.
+            Экономный режим: задача — о продукте, не об автоматизации CI. Не читай .github/workflows/,
+            tests/ и CI-конфиги. Записанные файлы не перечитывай для самопроверки: шаг коммита сам
+            упадёт, если ничего не создано.
             Все артефакты пиши на русском.
             Последней строкой финального сообщения выведи машиночитаемую строку
             `COMMIT-TYPE: <тип>`, где <тип> — один из Conventional Commits по сути чанжа: feat
@@ -637,6 +640,9 @@ jobs:
             дереве сразу, а перечень внесённого выведи последним сообщением; не заканчивай ответ просьбой
             написать «да» и не оставляй артефакты неотредактированными.
             Write artifacts in Russian. Do not run git or `gh pr` commands.
+            Экономный режим: правь только артефакты чанжа; тестовые контуры CI-автоматизации
+            (tests/*/run-tests.sh, mutation-check.sh, actionlint-контейнеры) не запускай — они
+            проверяют сам воркфлоу и гоняются хозяином локально.
             Не хватает деталей — прими разумное допущение и зафиксируй его в артефактах.
             Крайний случай: если правка объективно невозможна, ничего не меняй и последним сообщением выведи
             нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует их в issue.
@@ -666,6 +672,9 @@ jobs:
             Follow the project .agents/skills rules. Mark completed tasks in tasks.md. Do not run git
             or `gh pr` commands. Уточняющие вопросы не задавай — контекст задачи дан выше, шаг прояснения
             считается выполненным; спорные детали реализуй по разумному допущению и отметь их в отчёте.
+            Экономный режим: реализуй задачи чанжа; проверка артефактов — только `openspec validate`
+            (секунды). Тестовые контуры CI-автоматизации (tests/*/run-tests.sh, mutation-check.sh,
+            actionlint-контейнеры) не запускай: в живых прогонах они съедали до 8 минут агента.
             Крайний случай: если реализация объективно невозможна, ничего не меняй и последним сообщением выведи
             нумерованные вопросы с вариантами ответов на русском — воркфлоу опубликует их в issue.
 
@@ -810,35 +819,21 @@ jobs:
       - name: Install OpenSpec CLI
         run: npm i -g "@fission-ai/openspec@${OPENSPEC_VERSION}"
 
-      - name: Provision Qoder commands (repo .qoder → HOME)
+      - name: Archive change (openspec CLI)
+        id: archive
+        env:
+          CHANGE: ${{ steps.ctx.outputs.change }}
         run: |
           set -euo pipefail
-          mkdir -p "$HOME/.qoder/commands" "$HOME/.qoder/skills"
-          cp -R .qoder/commands/. "$HOME/.qoder/commands/" 2>/dev/null || true
-          cp -R .qoder/skills/. "$HOME/.qoder/skills/" 2>/dev/null || true
-          ls "$HOME/.qoder/commands/opsx" >/dev/null
-          echo "✓ repo /opsx commands provisioned into \$HOME/.qoder"
-
-      - name: Run Qoder agent (archive)
-        uses: QoderAI/qoder-action@v0
-        with:
-          qoder_personal_access_token: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
-          qodercli_version: ${{ env.QODERCLI_VERSION }}
-          flags: '--model ${{ env.QODER_MODEL }} --yolo'
-          prompt: |
-            Задача: заархивировать OpenSpec-чанж ${{ steps.ctx.outputs.change }} — связанный с ним PR
-            уже влит в основную ветку, решение хозяина выражено самим фактом мержа.
-            Работай строго по workflow-файлу .qoder/commands/opsx/archive.md (он же слэш-команда
-            /opsx:archive): сначала прочитай его целиком, затем выполни его шаги.
-            Это явный запрос OpenSpec от хозяина репозитория;
-            проект уже инициализирован (openspec/ в корне, store не используется) — ветку
-            «спросить, как Proceed» не проходи, спрашивать про init/store не нужно.
-            Archive this change: move openspec/changes/${{ steps.ctx.outputs.change }}/ to
-            openspec/changes/archive/ with the date prefix, and sync its delta specs into openspec/specs/.
-            Уточняющие вопросы не задавай и альтернатив не предлагай. Подтверждение из шагов
-            archive.md («Prompt user for confirmation to continue») считается полученным: мерж PR —
-            это решение хозяина, перенос каталога и sync спеков выполняй сразу, не запрашивая ответа.
-            Do not run git or `gh pr` commands.
+          # CLI заменяет агентный маршрут (замер живого прогона: агент тратил ~3 минуты,
+          # почти всё — чтение командного файла и ручной синк спеков). Сам проверяет задачи,
+          # синхронизирует дельта-спеки (ADDED/MODIFIED/REMOVED), переносит каталог в
+          # changes/archive/<date>-<change> и валидирует. --yes гасит интерактивные
+          # подтверждения: решение хозяина выражено самим фактом мержа PR.
+          out="$(openspec archive "$CHANGE" --yes --json)"
+          printf '%s\n' "$out"
+          summary="$(printf '%s' "$out" | jq -r '.archive.totals | "sync: ADDED \(.added), MODIFIED \(.modified), REMOVED \(.removed), RENAMED \(.renamed)"')"
+          echo "summary=$summary" >> "$GITHUB_OUTPUT"
 
       - name: Commit archive to main
         env:
@@ -872,6 +867,7 @@ jobs:
           ISSUE: ${{ steps.ctx.outputs.issue }}
           CHANGE: ${{ steps.ctx.outputs.change }}
           LABEL: ${{ env.IN_PROGRESS_LABEL }}
+          ARCHIVE_SUMMARY: ${{ steps.archive.outputs.summary }}
         run: |
           set -euo pipefail
           # Дубль условия if: харнесс-тесты гоняют тело безусловно, раннер — по if.
@@ -879,8 +875,11 @@ jobs:
           # Лейбл статуса снимается только здесь: шаг после успешного Commit archive.
           gh api -X DELETE "repos/$REPO/issues/$ISSUE/labels/$LABEL" >/dev/null 2>&1 \
             || echo "::warning::лейбл $LABEL не снят"
+          # Сводка totals от CLI-шага (ADDED/MODIFIED/...). Задача 5.21.
+          extra=''
+          if [ -n "$ARCHIVE_SUMMARY" ]; then extra=" (openspec archive: $ARCHIVE_SUMMARY)"; fi
           gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
             -f body="$(printf '%s\n\n%s' \
-              "✅ Чанж \`$CHANGE\` заархивирован: перенесён в \`openspec/changes/archive/\`, дельта-спеки синхронизированы в \`openspec/specs/\` (коммит \`chore(openspec): archive $CHANGE\` в \`main\`)." \
+              "✅ Чанж \`$CHANGE\` заархивирован$extra: перенесён в \`openspec/changes/archive/\`, дельта-спеки синхронизированы в \`openspec/specs/\` (коммит \`chore(openspec): archive $CHANGE\` в \`main\`)." \
               "Задача по этому issue закрыта. Следующий чанж: новый issue + лейбл \`openspec:propose\`.")" >/dev/null \
             || echo "::warning::итоговый комментарий не опубликован"

@@ -10,5 +10,9 @@ if [ ! -x "${MOCK_STATE:-/nonexistent}/bin/openspec" ]; then
 fi
 case "${1-}" in
   --version|-V) printf '%s\n' "${OPENSPEC_VERSION:-1.16.0-mock}" ;;
+  archive)
+    # JSON той же формы, что у реального CLI: шаг отчёта читает .archive.totals через jq
+    printf '%s\n' '{"archive":{"change":"mock","archivedAs":"2026-12-03-mock","path":"mock/openspec/changes/archive/2026-12-03-mock","specsUpdated":true,"totals":{"added":1,"modified":0,"removed":0,"renamed":0},"warnings":[]},"root":{"path":"mock","source":"nearest"}}'
+    ;;
   *) printf 'mock openspec: %s\n' "$*" ;;
 esac
