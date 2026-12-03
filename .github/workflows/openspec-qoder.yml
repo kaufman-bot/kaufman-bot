@@ -465,8 +465,11 @@ jobs:
           CTYPE: ${{ steps.commit.outputs.type }}
         run: |
           set -euo pipefail
-          if gh pr list --repo "$REPO" --head "openspec/$CHANGE" --state all --json number --jq '.[0].number' | grep -q .; then
-            echo "PR already exists for openspec/$CHANGE; skipping create"; exit 0
+          # «PR уже есть» — только ОТКРЫТЫЙ: смёрженные/закрытые PR ветки относятся к прошлым
+          # циклам того же слага (живой случай issue #9: оба PR pomenyay-soderzhimoe влиты,
+          # --state all ссылался на смёрженный и оставлял новые коммиты без открытого PR).
+          if gh pr list --repo "$REPO" --head "openspec/$CHANGE" --state open --json number --jq '.[0].number' | grep -q .; then
+            echo "Open PR already exists for openspec/$CHANGE; skipping create"; exit 0
           fi
           # Заголовок PR = заголовок squash-коммита в main (GitHub берёт title + «(#N)»), поэтому
           # тип берётся из ответа агента, а подзаголовком служит заголовок issue: в истории
@@ -488,11 +491,11 @@ jobs:
           CHANGE: ${{ steps.meta.outputs.change }}
         run: |
           set -euo pipefail
-          # gh pr view не принимает --head: ветка передаётся позиционным аргументом.
-          # Ошибка чтения не должна превращать зелёный прогон в комментарий со пустой ссылкой.
-          if ! pr_url="$(gh pr view --repo "$REPO" "openspec/$CHANGE" --json url --jq .url)" || [ -z "$pr_url" ]; then
-            echo "::warning::не удалось получить ссылку на PR для openspec/$CHANGE"
-            pr_url="ветка openspec/$CHANGE (ссылка недоступна)"
+          # Ссылка только от ОТКРЫТОГО PR: gh pr view по ветке вернул бы последний — он может быть
+          # смёрженным PR прошлого цикла (issue #9, живой случай), и отчёт вёл бы на закрытый PR.
+          if ! pr_url="$(gh pr list --repo "$REPO" --head "openspec/$CHANGE" --state open --json url --jq '.[0].url')" || [ -z "$pr_url" ]; then
+            echo "::warning::открытого PR для openspec/$CHANGE не найдено — в отчёте имя ветки вместо ссылки"
+            pr_url="ветка openspec/$CHANGE (открытого PR нет)"
           fi
           # Тело через printf-аргументы, не через многострочную строку: строка на колонке 0
           # внутри run: | разрывает YAML block scalar (actionlint: did not find expected key).

@@ -541,6 +541,16 @@ if group "propose: Open proposal PR"; then
   run_step propose "Open proposal PR"
   assert_rc "второй прогон не плодит PR" 0 "$STEP_RC"
   assert_no_call "gh pr create не вызван" "gh pr create"
+
+  # Все PR ветки смёржены (issue #9: оба PR pomenyay-soderzhimoe влиты) — новый цикл
+  # по тому же слагу обязан открыть новый PR, а не ссылаться на закрытый
+  wf_defaults; setctx steps.meta.outputs.change=issue-3 steps.commit.outputs.type=fix \
+    "steps.meta.outputs.title=Создать в корне текстовый файл"
+  set_prs '[{"number":11,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"","state":"merged","url":"https://github.example/pull/11"}]'
+  : > "$CALLS_LOG"
+run_step propose "Open proposal PR"
+  assert_rc "смёрженные PR не блокируют новый цикл" 0 "$STEP_RC"
+  assert_call "PR создан заново" "gh pr create"
   kill_sandbox
 fi
 
@@ -575,6 +585,16 @@ if group "propose: Report on issue"; then
   assert_rc "отчёт без PR не падает" 0 "$STEP_RC"
   assert_contains "в лог ушло ::warning::" "::warning::" "$STEP_OUT"
   assert_comment_contains "вместо ссылки — имя ветки" "openspec/issue-nopr"
+
+  # Регресс issue #9: по ветке есть только смёрженный PR — отчёт не ведёт на закрытый
+  wf_defaults; setctx steps.meta.outputs.change=issue-3
+  set_prs '[{"number":11,"headRefName":"openspec/issue-3","baseRefName":"main","title":"t","body":"","state":"merged","url":"https://github.example/pull/11"}]'
+  clear_comments
+  run_step propose "Report on issue"
+  assert_rc "отчёт при смёрженных PR жив" 0 "$STEP_RC"
+  assert_contains "и в лог уходит ::warning::" "::warning::" "$STEP_OUT"
+  assert_not_contains "ссылка на смёрженный PR не попала в отчёт" "github.example/pull/11" "$(comments_posted)"
+  assert_comment_contains "вместо ссылки — имя ветки" "openspec/issue-3"
   kill_sandbox
 fi
 

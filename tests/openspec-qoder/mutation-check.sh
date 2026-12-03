@@ -32,9 +32,9 @@ add_mut 'заголовок issue без схлопывания переводо
   "${IND}title=\"\$(gh api \"repos/\$REPO/issues/\$ISSUE\" --jq .title)\""
 
 add_mut 'gh pr view вызван с несуществующим --head' \
-  "${IND}if ! pr_url=\"\$(gh pr view --repo \"\$REPO\" \"openspec/\$CHANGE\" --json url --jq .url)\" || [ -z \"\$pr_url\" ]; then
-${IND}  echo \"::warning::не удалось получить ссылку на PR для openspec/\$CHANGE\"
-${IND}  pr_url=\"ветка openspec/\$CHANGE (ссылка недоступна)\"
+  "${IND}if ! pr_url=\"\$(gh pr list --repo \"\$REPO\" --head \"openspec/\$CHANGE\" --state open --json url --jq '.[0].url')\" || [ -z \"\$pr_url\" ]; then
+${IND}  echo \"::warning::открытого PR для openspec/\$CHANGE не найдено — в отчёте имя ветки вместо ссылки\"
+${IND}  pr_url=\"ветка openspec/\$CHANGE (открытого PR нет)\"
 ${IND}fi" \
   "${IND}pr_url=\"\$(gh pr view --repo \"\$REPO\" --head \"openspec/\$CHANGE\" --json url --jq .url)\""
 
@@ -115,6 +115,14 @@ add_mut 'CLI-шаг архива теряет --json (сводка totals не �
 add_mut 'сводка CLI-шага не пишется в GITHUB_OUTPUT (не доходит до отчёта issue)' \
   '          echo "summary=$summary" >> "$GITHUB_OUTPUT"' \
   '          : # summary не публикуется (мутант)'
+
+add_mut 'guard propose снова считает смёрженные PR (issue #9: новый цикл блокирован)' \
+  "          if gh pr list --repo \"\$REPO\" --head \"openspec/\$CHANGE\" --state open --json number --jq '.[0].number' | grep -q .; then" \
+  "          if gh pr list --repo \"\$REPO\" --head \"openspec/\$CHANGE\" --state all --json number --jq '.[0].number' | grep -q .; then"
+
+add_mut 'отчёт propose снова берёт любой PR ветки (ссылка на смёрженный)' \
+  "          if ! pr_url=\"\$(gh pr list --repo \"\$REPO\" --head \"openspec/\$CHANGE\" --state open --json url --jq '.[0].url')\" || [ -z \"\$pr_url\" ]; then" \
+  "          if ! pr_url=\"\$(gh pr list --repo \"\$REPO\" --head \"openspec/\$CHANGE\" --state all --json url --jq '.[0].url')\" || [ -z \"\$pr_url\" ]; then"
 
 add_mut 'коммит propose снова с [skip ci]' \
   '            git commit -m "$ctype(openspec): propose $CHANGE (issue #${ISSUE})"' \
