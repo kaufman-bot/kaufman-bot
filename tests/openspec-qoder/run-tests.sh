@@ -543,6 +543,18 @@ if group "propose: Open proposal PR"; then
   kill_sandbox
 fi
 
+# ── 7a. propose: маркер «в работе» ───────────────────────────────────────────
+if group "propose: Mark issue in progress"; then
+  new_sandbox; wf_defaults; setctx env.IN_PROGRESS_LABEL=openspec:in-progress
+  run_step propose "Mark issue in progress"
+  assert_rc "маркер старта зелёный" 0 "$STEP_RC"
+  assert_call "лейбл создаётся idempotent" "repos/kaufman-bot/kaufman-bot/labels"
+  assert_call "лейбл навешивается на issue" "issues/3/labels"
+  assert_comment_contains "стартовый комментарий опубликован" "Задача взята в работу"
+  assert_contains "значение лейбла из env подставлено" "labels[]=openspec:in-progress" "$(cat "$CALLS_LOG")"
+  kill_sandbox
+fi
+
 # ── 8. propose: отчёт в issue ────────────────────────────────────────────────
 if group "propose: Report on issue"; then
   new_sandbox; wf_defaults; setctx steps.meta.outputs.change=issue-3
@@ -551,6 +563,8 @@ if group "propose: Report on issue"; then
   assert_rc "отчёт опубликован" 0 "$STEP_RC"
   assert_comment_contains "в тексте есть ссылка на PR" "https://github.example/pull/9"
   assert_comment_contains "и имя чанжа" "issue-3"
+  assert_comment_contains "подсказка следующего этапа (apply)" "/qoder apply"
+  assert_comment_contains "подсказка про авто-архив на мерже" "заархивируется автоматически"
 
   # PR по ветке не нашёлся → шаг обязан остаться зелёным и честно назвать ветку
   wf_defaults; setctx steps.meta.outputs.change=issue-nopr
@@ -737,6 +751,8 @@ if group "command: контекст, commit и вопросы"; then
   run_step command "Report on issue"
   assert_rc "отчёт готов" 0 "$STEP_RC"
   assert_comment_contains "номер PR в отчёте" "PR #9"
+  assert_comment_contains "подсказка apply для update" "/qoder apply"
+  assert_comment_contains "и продолжение правок" "ещё замечание"
 
   # PR из контекста не читается (номера нет в gh) → fallback на номер из ctx, шаг жив
   wf_defaults
@@ -746,6 +762,21 @@ if group "command: контекст, commit и вопросы"; then
   run_step command "Report on issue"
   assert_rc "отчёт без читаемого PR не падает" 0 "$STEP_RC"
   assert_comment_contains "номер взят из контекста" "PR #27"
+  assert_comment_contains "подсказка про ревью и мерж" "ревью PR #27"
+  assert_comment_contains "и про авто-архив" "заархивируется автоматически"
+  kill_sandbox
+fi
+
+# ── 10a. command: маркер «в работе» ──────────────────────────────────────────
+if group "command: Mark issue in progress"; then
+  new_sandbox; wf_defaults; setctx github.event_name=issue_comment \
+    needs.preflight.outputs.route=apply env.IN_PROGRESS_LABEL=openspec:in-progress \
+    steps.ctx.outputs.found=true steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9
+  run_step command "Mark issue in progress"
+  assert_rc "маркер старта зелёный" 0 "$STEP_RC"
+  assert_call "лейбл навешивается на issue" "issues/3/labels"
+  assert_comment_contains "в тексте маршрут" "/qoder apply"
+  assert_comment_contains "и имя чанжа" "issue-3"
   kill_sandbox
 fi
 
@@ -757,7 +788,15 @@ if group "archive: Read change marker + Commit archive to main"; then
 OpenSpec-Change: issue-3"
   run_step archive "Read change marker"
   assert_out "чанж из маркера" change issue-3
+  assert_out "issue из Closes в теле PR" issue 3
   assert_rc "шаг зелёный" 0 "$STEP_RC"
+
+  # ручной PR с маркером, но без Closes: issue пуст — комментарии старта/итога пропускаются
+  wf_defaults; setctx github.event_name=pull_request github.event.pull_request.base.ref=main \
+    "github.event.pull_request.body=OpenSpec-Change: issue-3"
+  run_step archive "Read change marker"
+  assert_rc "маркер без Closes зелёный" 0 "$STEP_RC"
+  assert_out "issue пустой" issue ''
 
   wf_defaults; setctx github.event_name=pull_request github.event.pull_request.base.ref=main \
     "github.event.pull_request.body=никакого маркера"
@@ -796,6 +835,31 @@ OpenSpec-Change: issue-3"
   run_step archive "Commit archive to main"
   assert_rc "неархивированный чанж красит шаг" 1 "$STEP_RC"
   assert_contains "и объясняет причину" "не заархивирован" "$STEP_OUT"
+
+  # «в работе» и итог: лейбл ставится в начале, снимается отчётом после успешного архива
+  wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs.change=issue-3 \
+    steps.ctx.outputs.issue=3 github.event.pull_request.base.ref=main \
+    github.event.pull_request.number=9 env.IN_PROGRESS_LABEL=openspec:in-progress
+  run_step archive "Mark issue in progress"
+  assert_rc "маркер старта зелёный" 0 "$STEP_RC"
+  assert_call "лейбл навешивается на issue" "issues/3/labels"
+  assert_comment_contains "стартовый комментарий с PR" "PR #9"
+  run_step archive "Report archive on issue"
+  assert_rc "итоговый отчёт зелёный" 0 "$STEP_RC"
+  assert_call "лейбл снят" "issues/3/labels/openspec:in-progress"
+  assert_comment_contains "итог с подсказкой следующего чанжа" "openspec:propose"
+
+  # issue не определён → оба шага молча пропускаются (дубль if внутри тела)
+  wf_defaults; setctx github.event_name=pull_request steps.ctx.outputs.change=issue-3 \
+    steps.ctx.outputs.issue= github.event.pull_request.base.ref=main
+  clear_comments
+  run_step archive "Mark issue in progress"
+  assert_rc "без issue шаг жив" 0 "$STEP_RC"
+  assert_no_comment "комментарий не публикуется"
+  clear_comments
+  run_step archive "Report archive on issue"
+  assert_rc "итоговый без issue жив" 0 "$STEP_RC"
+  assert_no_comment "и итог не публикуется"
   kill_sandbox
 fi
 
@@ -839,7 +903,7 @@ if group "промпты агента"; then
     printf '%s' "$text"
   }
 
-  p_propose="$(render "$WORK_DIR/propose"/06__run-qoder-agent-propose.with)"
+  p_propose="$(render "$WORK_DIR/propose"/07__run-qoder-agent-propose.with)"
   assert_contains "propose: заголовок issue в промпте" "Создать в корне текстовый файл" "$p_propose"
   assert_contains "propose: имя чанжа названо" "Имя чанжа (используй дословно): issue-3" "$p_propose"
   assert_contains "propose: файл команды подключён явно" ".qoder/commands/opsx/propose.md" "$p_propose"
@@ -855,8 +919,8 @@ if group "промпты агента"; then
   prompt_body() { # $1 — .with агент-шага: тело `prompt: |` без ведущего отступа
     render "$1" | awk '/^prompt: *\|/ {f=1; next} f' | sed -E 's/^  //'
   }
-  for j in "propose/06__run-qoder-agent-propose" "command/07__run-qoder-agent-update" \
-           "command/08__run-qoder-agent-apply" "archive/05__run-qoder-agent-archive"; do
+  for j in "propose/07__run-qoder-agent-propose" "command/08__run-qoder-agent-update" \
+           "command/09__run-qoder-agent-apply" "archive/06__run-qoder-agent-archive"; do
     first="$(prompt_body "$WORK_DIR/$j.with" | awk 'NF {print; exit}')"
     case "$first" in
       /*) case_fail "$j: промпт не начинается со слэш-команды" "первая строка: $first" ;;
@@ -866,15 +930,15 @@ if group "промпты агента"; then
       ".qoder/commands/opsx/" "$(prompt_body "$WORK_DIR/$j.with")"
   done
 
-  p_update="$(render "$WORK_DIR/command"/07__run-qoder-agent-update.with)"
+  p_update="$(render "$WORK_DIR/command"/08__run-qoder-agent-update.with)"
   assert_contains "update: замечание хозяина в промпте" "/qoder update переделай приёмку" "$p_update"
   assert_contains "update: тред комментариев в промпте" "переделай приёмку" "$p_update"
-  p_apply="$(render "$WORK_DIR/command"/08__run-qoder-agent-apply.with)"
+  p_apply="$(render "$WORK_DIR/command"/09__run-qoder-agent-apply.with)"
   assert_contains "apply: имя чанжа в промпте" "Change name: issue-3" "$p_apply"
-  p_archive="$(render "$WORK_DIR/archive"/05__run-qoder-agent-archive.with)"
+  p_archive="$(render "$WORK_DIR/archive"/06__run-qoder-agent-archive.with)"
   assert_contains "archive: чанж из маркера" "openspec/changes/issue-3/" "$p_archive"
-  for j in "propose/06__run-qoder-agent-propose" "command/07__run-qoder-agent-update" \
-           "command/08__run-qoder-agent-apply" "archive/05__run-qoder-agent-archive"; do
+  for j in "propose/07__run-qoder-agent-propose" "command/08__run-qoder-agent-update" \
+           "command/09__run-qoder-agent-apply" "archive/06__run-qoder-agent-archive"; do
     assert_contains "$j: вызов с --yolo (без него headless висит на подтверждении)" \
       "--yolo" "$(render "$WORK_DIR/$j.with")"
   done
@@ -884,12 +948,12 @@ if group "промпты агента"; then
   # Причина не в уточняющем вопросе, а в интерактивном гейте самой команды («Confirm and apply»,
   # «Prompt user for confirmation to continue»): в headless некому подтверждать, поэтому промпт
   # обязан объявлять подтверждение полученным.
-  for j in "command/07__run-qoder-agent-update" "archive/05__run-qoder-agent-archive"; do
+  for j in "command/08__run-qoder-agent-update" "archive/06__run-qoder-agent-archive"; do
     assert_contains "$j: гейт подтверждения объявлен пройденным" \
       "считается полученным" "$(prompt_body "$WORK_DIR/$j.with")"
   done
   assert_contains "update: правки применяются сразу, без просьбы «да»" \
-    "Применяй правки к файлам в рабочем" "$(prompt_body "$WORK_DIR/command/07__run-qoder-agent-update.with")"
+    "Применяй правки к файлам в рабочем" "$(prompt_body "$WORK_DIR/command/08__run-qoder-agent-update.with")"
   # Tripwire: формулировки привязаны к реальным шагам генерируемых команд — если openspec CLI
   # перепишет update.md/archive.md и назовёт гейт иначе, промпт станет слепым.
   assert_file_contains "гейт есть в команде update" "Confirm and apply" \
@@ -898,8 +962,8 @@ if group "промпты агента"; then
     "$REPO_ROOT/.qoder/commands/opsx/archive.md"
   # Ветка «Explicit OpenSpec request → stop and ask how to proceed» тоже интерактивная: проект
   # уже инициализирован, спрашивать про init/store не у кого.
-  for j in "propose/06__run-qoder-agent-propose" "command/07__run-qoder-agent-update" \
-           "command/08__run-qoder-agent-apply" "archive/05__run-qoder-agent-archive"; do
+  for j in "propose/07__run-qoder-agent-propose" "command/08__run-qoder-agent-update" \
+           "command/09__run-qoder-agent-apply" "archive/06__run-qoder-agent-archive"; do
     assert_contains "$j: ветка init/store закрыта" "проект уже инициализирован" \
       "$(prompt_body "$WORK_DIR/$j.with")"
   done
