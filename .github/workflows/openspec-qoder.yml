@@ -56,6 +56,9 @@ env:
   QODERCLI_VERSION: '0.1.18'
   OPENSPEC_VERSION: '1.16.0'
   PROPOSE_LABEL: 'openspec:propose'
+  # Лейбл статуса: джобы ставят его при старте обработки и снимают после успешного архива.
+  # Создаётся воркфлоу при первом старте (idempotent), вручную заводить не нужно.
+  IN_PROGRESS_LABEL: 'openspec:in-progress'
   CHANGE_MARKER: 'OpenSpec-Change'
   # Вопрос шага 1 команды propose — дословная цитата из .qoder/commands/opsx/propose.md;
   # факультативный «specific» взят из перефразировки живого прогона issue #3.
@@ -234,6 +237,23 @@ jobs:
           cp -R .qoder/skills/. "$HOME/.qoder/skills/" 2>/dev/null || true
           ls "$HOME/.qoder/commands/opsx" >/dev/null
           echo "✓ repo /opsx commands provisioned into \$HOME/.qoder"
+
+      - name: Mark issue in progress
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          LABEL: ${{ env.IN_PROGRESS_LABEL }}
+        run: |
+          set -euo pipefail
+          # Маркер старта для хозяина. Косметика: падение здесь не должно валить джоб.
+          gh api -X POST "repos/$REPO/labels" -f name="$LABEL" -f color=D4C5F9 \
+            -f description="OpenSpec-автоматизация: обработка в работе" >/dev/null 2>&1 || true
+          gh api -X POST "repos/$REPO/issues/$ISSUE/labels" -f "labels[]=$LABEL" >/dev/null 2>&1 \
+            || echo "::warning::лейбл $LABEL не проставлен"
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+            -f body="🏃 **Задача взята в работу**: создаётся предложение (propose) по этому issue. Ход обработки и результат придут следующими комментариями." >/dev/null \
+            || echo "::warning::стартовый комментарий не опубликован"
 
       - name: Resolve change name from issue title
         id: meta
@@ -471,8 +491,15 @@ jobs:
             echo "::warning::не удалось получить ссылку на PR для openspec/$CHANGE"
             pr_url="ветка openspec/$CHANGE (ссылка недоступна)"
           fi
-          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
-            -f body="🤖 OpenSpec propose готов: чанж \`$CHANGE\`, PR: $pr_url"
+          # Тело через printf-аргументы, не через многострочную строку: строка на колонке 0
+          # внутри run: | разрывает YAML block scalar (actionlint: did not find expected key).
+          body="$(printf '%s\n\n%s\n%s\n%s\n%s' \
+            "🤖 OpenSpec propose готов: чанж \`$CHANGE\`, PR: $pr_url" \
+            "Дальше по циклу — командой в комментарии этого issue:" \
+            "- \`/qoder update <замечание>\` — поправить артефакты предложения;" \
+            "- \`/qoder apply\` — сгенерировать реализацию задач в этом же PR;" \
+            "- влить PR в \`main\` — чанж заархивируется автоматически (перенос в changes/archive + sync спеков).")"
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" -f body="$body"
 
   # ── command: /qoder update|apply в комментарии issue ─────────────────────────
   command:
@@ -514,6 +541,27 @@ jobs:
             echo "change=$change"
             echo "commit_type=$ctype"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Mark issue in progress
+        if: steps.ctx.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ github.event.issue.number }}
+          ROUTE: ${{ needs.preflight.outputs.route }}
+          CHANGE: ${{ steps.ctx.outputs.change }}
+          PR: ${{ steps.ctx.outputs.pr }}
+          LABEL: ${{ env.IN_PROGRESS_LABEL }}
+        run: |
+          set -euo pipefail
+          # Маркер старта для хозяина; косметика, поэтому нефатальна.
+          gh api -X POST "repos/$REPO/labels" -f name="$LABEL" -f color=D4C5F9 \
+            -f description="OpenSpec-автоматизация: обработка в работе" >/dev/null 2>&1 || true
+          gh api -X POST "repos/$REPO/issues/$ISSUE/labels" -f "labels[]=$LABEL" >/dev/null 2>&1 \
+            || echo "::warning::лейбл $LABEL не проставлен"
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+            -f body="🏃 **Задача взята в работу**: выполняется \`/qoder $ROUTE\` для чанжа \`$CHANGE\` (PR #$PR)." >/dev/null \
+            || echo "::warning::стартовый комментарий не опубликован"
 
       - name: Report missing PR
         if: steps.ctx.outputs.found != 'true'
@@ -690,8 +738,26 @@ jobs:
             echo "::warning::PR #$PR не читается через gh pr view — публикуем номер из контекста"
             pr_num="$PR"
           fi
+          # Подсказка следующего этапа зависит от маршрута: после update — apply,
+          # после apply — ревью и мерж (мерж запускает архив автоматически).
+          # Тела через printf-аргументы: многострочная строка на колонке 0 разрывает YAML.
+          case "$ROUTE" in
+            update)
+              next="$(printf '%s\n%s\n%s' \
+                "Дальше по циклу — командой в комментарии этого issue:" \
+                "- \`/qoder update <ещё замечание>\` — продолжить правки артефактов;" \
+                "- \`/qoder apply\` — сгенерировать реализацию задач в этом же PR.")"
+              ;;
+            apply)
+              next="$(printf '%s\n%s\n%s' \
+                "Дальше по циклу:" \
+                "- ревью PR #$pr_num, затем влейте его в \`main\` — чанж заархивируется автоматически (перенос в changes/archive + sync спеков);" \
+                "- если нужны правки — \`/qoder update <замечание>\` вернёт цикл к артефактам.")"
+              ;;
+            *) next='' ;;
+          esac
           gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
-            -f body="🤖 \`/qoder $ROUTE\` выполнено. Изменения в PR #$pr_num."
+            -f body="$(printf '%s\n\n%s' "🤖 \`/qoder $ROUTE\` выполнено. Изменения в PR #$pr_num." "$next")"
 
   # ── archive: связанный PR влит в main → архив чанжа прямым коммитом ───────────
   archive:
@@ -711,6 +777,31 @@ jobs:
           if [ -z "$change" ]; then echo "::error::no OpenSpec-Change marker in PR body"; exit 1; fi
           echo "change=$change" >> "$GITHUB_OUTPUT"
           echo "Archiving change: $change"
+          # Issue связан через тело PR («Closes #N» из шаблона propose). Пусто (ручной PR
+          # с маркером) — комментарии старта/итога и лейбл просто пропускаются.
+          issue="$(printf '%s' "$PR_BODY" | grep -oE 'Closes #[0-9]+' | head -1 | grep -oE '[0-9]+' || true)"
+          echo "issue=$issue" >> "$GITHUB_OUTPUT"
+
+      - name: Mark issue in progress
+        if: steps.ctx.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ steps.ctx.outputs.issue }}
+          CHANGE: ${{ steps.ctx.outputs.change }}
+          PR: ${{ github.event.pull_request.number }}
+          LABEL: ${{ env.IN_PROGRESS_LABEL }}
+        run: |
+          set -euo pipefail
+          # Дубль условия if: харнесс-тесты гоняют тело безусловно, раннер — по if.
+          [ -n "$ISSUE" ] || { echo "issue не определён (в теле PR нет Closes #N) — комментарии пропущены"; exit 0; }
+          gh api -X POST "repos/$REPO/labels" -f name="$LABEL" -f color=D4C5F9 \
+            -f description="OpenSpec-автоматизация: обработка в работе" >/dev/null 2>&1 || true
+          gh api -X POST "repos/$REPO/issues/$ISSUE/labels" -f "labels[]=$LABEL" >/dev/null 2>&1 \
+            || echo "::warning::лейбл $LABEL не проставлен"
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+            -f body="🏃 **Задача взята в работу**: чанж \`$CHANGE\` архивируется после мержа PR #$PR." >/dev/null \
+            || echo "::warning::стартовый комментарий не опубликован"
 
       - uses: actions/checkout@v4
         with:
@@ -772,3 +863,24 @@ jobs:
           # записи бота, а рекурсии нет — archive слушает только pull_request: closed.
           git commit -m "chore(openspec): archive $CHANGE"
           git push origin "HEAD:$BASE"
+
+      - name: Report archive on issue
+        if: steps.ctx.outputs.issue != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          ISSUE: ${{ steps.ctx.outputs.issue }}
+          CHANGE: ${{ steps.ctx.outputs.change }}
+          LABEL: ${{ env.IN_PROGRESS_LABEL }}
+        run: |
+          set -euo pipefail
+          # Дубль условия if: харнесс-тесты гоняют тело безусловно, раннер — по if.
+          [ -n "$ISSUE" ] || { echo "issue не определён — итоговый комментарий пропущен"; exit 0; }
+          # Лейбл статуса снимается только здесь: шаг после успешного Commit archive.
+          gh api -X DELETE "repos/$REPO/issues/$ISSUE/labels/$LABEL" >/dev/null 2>&1 \
+            || echo "::warning::лейбл $LABEL не снят"
+          gh api -X POST "repos/$REPO/issues/$ISSUE/comments" \
+            -f body="$(printf '%s\n\n%s' \
+              "✅ Чанж \`$CHANGE\` заархивирован: перенесён в \`openspec/changes/archive/\`, дельта-спеки синхронизированы в \`openspec/specs/\` (коммит \`chore(openspec): archive $CHANGE\` в \`main\`)." \
+              "Задача по этому issue закрыта. Следующий чанж: новый issue + лейбл \`openspec:propose\`.")" >/dev/null \
+            || echo "::warning::итоговый комментарий не опубликован"
