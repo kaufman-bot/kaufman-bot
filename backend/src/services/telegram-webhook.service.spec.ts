@@ -66,7 +66,9 @@ describe('TelegramWebhookService', () => {
 
       await service.onApplicationBootstrap();
 
-      expect(devTunnel.getBaseUrl).toHaveBeenCalledTimes(1);
+      // Once for the bootstrap resolve, once more inside the fire-and-forget
+      // syncById that bootstrap kicks off for the bot.
+      expect(devTunnel.getBaseUrl).toHaveBeenCalledTimes(2);
       expect(prisma.findMany).toHaveBeenCalledWith({
         where: { isActive: true },
         select: { id: true, botToken: true, webhookSecret: true },
