@@ -728,12 +728,12 @@ if group "command: контекст, commit и вопросы"; then
   wf_defaults
   setctx github.event_name=issue_comment steps.ctx.outputs.head=openspec/issue-3 \
     steps.ctx.outputs.change=issue-3 steps.ctx.outputs.pr=9 needs.preflight.outputs.route=apply
-  printf 'Hello World!\n' > "$REPO_DIR/hello-world.txt"
+  printf 'pong\n' > "$REPO_DIR/hello-world.txt"
   clear_comments
   run_step command "Commit changes or publish questions"
   assert_rc "новый файл вне openspec/ коммичится" 0 "$STEP_RC"
   assert_out "changed=true для файла в корне" changed true
-  assert_contains "содержимое дошло до head-ветки" "Hello World!" \
+  assert_contains "содержимое дошло до head-ветки" "pong" \
     "$(origin_file openspec/issue-3 hello-world.txt)"
 
   # изменения есть → коммит и пуш в head-ветку PR; тип берётся из ctx (он прочитан из тела PR)
