@@ -29,6 +29,9 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
   async onApplicationBootstrap(): Promise<void> {
     const base = await this.resolveBaseUrl();
     if (!base) {
+      this.logger.warn(
+        'TELEGRAM_WEBHOOK_BASE_URL is not set — webhook registration skipped on startup',
+      );
       return;
     }
 
@@ -36,6 +39,10 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
       where: { isActive: true },
       select: { id: true, botToken: true, webhookSecret: true },
     });
+
+    this.logger.log(
+      `Registering webhooks of ${bots.length} active bot(s) on base ${base}`,
+    );
 
     for (const bot of bots) {
       // Fire-and-forget: don't await so a single slow call doesn't delay start.
@@ -65,7 +72,7 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
         await bot.api.setWebhook(url, {
           secret_token: row.webhookSecret,
         });
-        this.logger.log(`Webhook set for bot ${botId}`);
+        this.logger.log(`Webhook set for bot ${botId} at ${url}`);
       } else {
         const bot = this.createBot(row.botToken);
         await bot.api.deleteWebhook();
@@ -114,9 +121,15 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
 
     const tunnelBase = await this.devTunnel.ensureTunnelStarted();
     if (tunnelBase) {
+      this.logger.log(
+        `Telegram webhook base URL resolved from dev tunnel: ${tunnelBase}`,
+      );
       return tunnelBase;
     }
 
+    this.logger.warn(
+      `Dev tunnel returned no URL — using TELEGRAM_WEBHOOK_BASE_URL ${staticBase ?? '(unset, registration skipped)'}`,
+    );
     return staticBase ?? null;
   }
 

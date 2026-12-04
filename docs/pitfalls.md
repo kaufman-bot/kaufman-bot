@@ -1445,3 +1445,35 @@ assoc=CONTRIBUTOR. Решение о судьбе артефакта прини�
 переиспользоваться в новом цикле (повторная задача по тому же объекту). Тест-фикстуры
 по умолчанию создавали только открытые PR — регресс ловится кейсом «по ветке только
 merged PR».
+
+---
+
+<a id="tuna-host-rotates-per-session"></a>
+
+## 404 «Туннель не найден» от tuna.am — хост протух вместе с прошлой сессией
+
+**Symptom.** Открытие адреса из `TELEGRAM_WEBHOOK_BASE_URL` отдаёт html-страницу
+tuna.am «Туннель `…` не найден, Код ошибки: 404»; Telegram-мост молчит в обе
+стороны, хотя бэкенд жив (`GET /api/v1/health` на `localhost:3000` = 200) и в
+логе есть строка `Webhook set for bot …`.
+
+**Root cause.** Публичный хост живёт ровно пока жив процесс `tuna http`: после
+его остановки edge перестаёт знать имя (`tuna tunnel list` → статус `inactive`,
+имя исчезает из списка), а при следующем старте выдаётся **другой** hostname.
+Значение в `backend/.env` — слепок прошлой сессии, оно протухает само.
+
+**Fix / pattern.** Источник истины — вывод `tuna`, а не `.env`. В dev туннель
+поднимает сам backend (`APP_ENV=development` +
+`TELEGRAM_WEBHOOK_DEV_TUNNEL_ENABLED=true`, `DevTelegramWebhookTunnelService`):
+он печатает строки `tuna`, `Tunnel URL obtained from tuna …` и
+`Dev Telegram webhook tunnel URL: …` в свой лог, и сам же использует этот URL для
+`setWebhook`. Статический `TELEGRAM_WEBHOOK_BASE_URL` остаётся fallback и
+требует перезаписи + рестарта только если dev-туннель выключен. Живость хоста
+проверять так: 200 на `/api/v1/health` и **403** на
+`POST /api/telegram/webhook/<botId>` без секрета; 404 = хост мёртв, а не
+«маршрут сломан».
+
+**Boundary.** `tuna` пишет баннер и строку `Forwarding <url> -> 127.0.0.1:<port>`
+в **stderr** (в stdout — ноль байт), поэтому парсить надо оба потока;
+`TUNA_API_KEY` не обязателен — CLI авторизован локальной сессией
+`~/.config/tuna/credentials.json`. Не относится к prod со статическим доменом.
