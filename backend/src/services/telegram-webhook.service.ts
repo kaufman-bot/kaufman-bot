@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Bot } from 'grammy';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { DevTelegramWebhookTunnelService } from './dev-telegram-webhook-tunnel.service.js';
 
 /**
  * Infrastructure service responsible for registering and unregistering
@@ -15,7 +16,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 export class TelegramWebhookService implements OnApplicationBootstrap {
   private readonly logger = new Logger(TelegramWebhookService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly devTunnel: DevTelegramWebhookTunnelService,
+  ) {}
 
   /**
    * On application start, iterate all active bots and attempt webhook
@@ -23,11 +27,8 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
    * doesn't block others or the bootstrap sequence.
    */
   async onApplicationBootstrap(): Promise<void> {
-    const base = process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    const base = await this.resolveBaseUrl();
     if (!base) {
-      this.logger.warn(
-        'TELEGRAM_WEBHOOK_BASE_URL is not set — webhook registration skipped',
-      );
       return;
     }
 
@@ -38,7 +39,7 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
 
     for (const bot of bots) {
       // Fire-and-forget: don't await so a single slow call doesn't delay start.
-      void this.syncById(bot.id);
+      void this.syncById(bot.id, base);
     }
   }
 
@@ -47,9 +48,9 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
    * registers the webhook; if inactive, removes it. Silently skips if the bot
    * no longer exists or the base URL is not configured.
    */
-  async syncById(botId: string): Promise<void> {
-    const base = process.env.TELEGRAM_WEBHOOK_BASE_URL;
-    if (!base) return;
+  async syncById(botId: string, base?: string): Promise<void> {
+    const effectiveBase = base ?? process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    if (!effectiveBase) return;
 
     const row = await this.prisma.telegramBot.findUnique({
       where: { id: botId },
@@ -59,7 +60,7 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
 
     try {
       if (row.isActive) {
-        const url = `${base}/api/telegram/webhook/${botId}`;
+        const url = `${effectiveBase}/api/telegram/webhook/${botId}`;
         const bot = this.createBot(row.botToken);
         await bot.api.setWebhook(url, {
           secret_token: row.webhookSecret,
@@ -82,9 +83,9 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
    * Used after a bot is deleted (the row is gone, but Telegram still has the
    * webhook pointing to our server).
    */
-  async unregisterByToken(botToken: string): Promise<void> {
-    const base = process.env.TELEGRAM_WEBHOOK_BASE_URL;
-    if (!base) return;
+  async unregisterByToken(botToken: string, base?: string): Promise<void> {
+    const effectiveBase = base ?? process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    if (!effectiveBase) return;
 
     try {
       const bot = this.createBot(botToken);

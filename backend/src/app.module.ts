@@ -39,6 +39,7 @@ import { TelegramBindingService } from './services/telegram-binding.service.js';
 import { TelegramBotsService } from './services/telegram-bots.service.js';
 import { TelegramBridgeService } from './services/telegram-bridge.service.js';
 import { TelegramWebhookService } from './services/telegram-webhook.service.js';
+import { DevTelegramWebhookTunnelService } from './services/dev-telegram-webhook-tunnel.service.js';
 import { UsersService } from './services/users.service.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
@@ -101,6 +102,7 @@ const isProd = process.env.NODE_ENV === 'production';
     TelegramBotsService,
     TelegramBindingService,
     TelegramBridgeService,
+    DevTelegramWebhookTunnelService,
     TelegramWebhookService,
     TaxiCarAssignmentService,
     TaxiCatalogService,
