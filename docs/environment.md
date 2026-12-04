@@ -20,14 +20,14 @@
 
 ## 2. Порты
 
-| Сервис              | Порт    | Хост                       | Примечание                                                        |
-| ------------------- | ------- | -------------------------- | ----------------------------------------------------------------- |
-| Backend (Nest)      | `3000`  | `process.env.PORT ?? 3000` | `/api/v1/*`, `/swagger`; в dev — только API, в prod + SPA         |
-| Frontend `ng serve` | `4200`  | `frontend/angular.json`    | dev; проксирует `/api` → `:3000` через `proxy.conf.json`          |
-| PostgreSQL          | `5432`  | `docker-compose.yml`       | пользователь/пароль/БД: `kaufman`/`kaufman`/`kaufman_bot`         |
-| MinIO S3 API        | `29000` | `docker-compose.yml`       | внешнее; внутреннее `9000`. MCP `minio-storage` подключается сюда |
-| MinIO Console       | `29001` | `docker-compose.yml`       | внешнее; внутреннее `9001`. Логин `minioadmin`/`minioadmin123`    |
-| tuna-туннель (dev)  | —       | `ecosystem.config.cjs`     | `tuna http 4200` — публичный URL на dev-фронт                     |
+| Сервис              | Порт                 | Хост                       | Примечание                                                                |
+| ------------------- | -------------------- | -------------------------- | ------------------------------------------------------------------------- |
+| Backend (Nest)      | `3000`               | `process.env.PORT ?? 3000` | `/api/v1/*`, `/swagger`; в dev — только API, в prod + SPA                 |
+| Frontend `ng serve` | `4200`               | `frontend/angular.json`    | dev; проксирует `/api` → `:3000` через `proxy.conf.json`                  |
+| PostgreSQL          | `5432`               | `docker-compose.yml`       | пользователь/пароль/БД: `kaufman`/`kaufman`/`kaufman_bot`                 |
+| MinIO S3 API        | `29000`              | `docker-compose.yml`       | внешнее; внутреннее `9000`. MCP `minio-storage` подключается сюда         |
+| MinIO Console       | `29001`              | `docker-compose.yml`       | внешнее; внутреннее `9001`. Логин `minioadmin`/`minioadmin123`            |
+| tuna-туннель (dev)  | — (инспектор `4040`) | `DevTunnelService`         | `tuna http ${DEV_TUNNEL_PORT}` поднимает сам backend; адрес — в его логах |
 
 **Проверка**: `ss -ltnp | grep -E '3000|4200|5432|29000|29001'`.
 
@@ -38,18 +38,19 @@
 environment variable: DATABASE_URL`. `start-dev.sh` и `start-prod.sh`
 создают `.env` из шаблона, если его нет.
 
-| Переменная                                                                                  | Дефолт из `.env.example`                                                | Consumers                                                                                                                                            |
-| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATABASE_URL`                                                                              | `postgresql://kaufman:kaufman@localhost:5432/kaufman_bot?schema=public` | `PrismaService` (конструктор), `prisma.config.ts`                                                                                                    |
-| `PORT`                                                                                      | `3000`                                                                  | `main.ts`                                                                                                                                            |
-| `NODE_ENV`                                                                                  | (нет, ставит скрипт)                                                    | `app.module.ts` — переключает `ServeStaticModule`                                                                                                    |
-| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_API_KEY`                                          | `admin@kaufman.bot` / `change-me` / `change-me`                         | `SeedService` — upsert админа при старте                                                                                                             |
-| `USER1_EMAIL` / `USER1_PASSWORD` / `USER1_API_KEY`                                          | `user1@kaufman.bot` / `change-me` / `change-me`                         | `SeedService.seedDefaultUser` — первый demo-USER                                                                                                     |
-| `USER2_EMAIL` / `USER2_PASSWORD` / `USER2_API_KEY`                                          | `user2@kaufman.bot` / `change-me` / `change-me`                         | `SeedService.seedDefaultUser` — второй demo-USER                                                                                                     |
-| `MINIO_ENDPOINT` / `MINIO_PORT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_USE_SSL` | `localhost` / `29000` / `minioadmin` / `minioadmin123` / `false`        | `minio-storage` MCP (приложение пока не использует напрямую)                                                                                         |
-| `E2E_BASE_URL`                                                                              | (не задан)                                                              | e2e-тесты — переключает baseUrl; дефолт `http://localhost:3000`                                                                                      |
-| `TELEGRAM_WEBHOOK_BASE_URL`                                                                 | (не задан)                                                              | `TelegramWebhookService` — публичный HTTPS-origin для `setWebhook` (`${base}/api/telegram/webhook/<botId>`); пусто → регистрация пропускается с warn |
-| `GITHUB_PERSONAL_ACCESS_TOKEN`                                                              | (не задан)                                                              | MCP `github` (Docker-образ `ghcr.io/github/github-mcp-server`)                                                                                       |
+| Переменная                                                                                  | Дефолт из `.env.example`                                                | Consumers                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DATABASE_URL`                                                                              | `postgresql://kaufman:kaufman@localhost:5432/kaufman_bot?schema=public` | `PrismaService` (конструктор), `prisma.config.ts`                                                                                                                                                                                                                                                                                                                        |
+| `PORT`                                                                                      | `3000`                                                                  | `main.ts`                                                                                                                                                                                                                                                                                                                                                                |
+| `NODE_ENV`                                                                                  | (нет, ставит скрипт)                                                    | `app.module.ts` — переключает `ServeStaticModule`; `DevTunnelService` — dev-туннель только при `development`. Значение ставят `npm run start:dev`/`start:debug`, `ecosystem.config.cjs` и `start:prod`                                                                                                                                                                   |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `ADMIN_API_KEY`                                          | `admin@kaufman.bot` / `change-me` / `change-me`                         | `SeedService` — upsert админа при старте                                                                                                                                                                                                                                                                                                                                 |
+| `USER1_EMAIL` / `USER1_PASSWORD` / `USER1_API_KEY`                                          | `user1@kaufman.bot` / `change-me` / `change-me`                         | `SeedService.seedDefaultUser` — первый demo-USER                                                                                                                                                                                                                                                                                                                         |
+| `USER2_EMAIL` / `USER2_PASSWORD` / `USER2_API_KEY`                                          | `user2@kaufman.bot` / `change-me` / `change-me`                         | `SeedService.seedDefaultUser` — второй demo-USER                                                                                                                                                                                                                                                                                                                         |
+| `MINIO_ENDPOINT` / `MINIO_PORT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_USE_SSL` | `localhost` / `29000` / `minioadmin` / `minioadmin123` / `false`        | `minio-storage` MCP (приложение пока не использует напрямую)                                                                                                                                                                                                                                                                                                             |
+| `E2E_BASE_URL`                                                                              | (не задан)                                                              | e2e-тесты — переключает baseUrl; дефолт `http://localhost:3000`                                                                                                                                                                                                                                                                                                          |
+| `TELEGRAM_WEBHOOK_BASE_URL`                                                                 | (не задан)                                                              | `TelegramWebhookService` + `DevTunnelService` — публичный HTTPS-origin для `setWebhook` (`${base}/api/telegram/webhook/<botId>`); в dev при пустом значении backend пытается поднять dev-туннель через tuna.am и использовать его URL, в prod или при явном base туннель не запускается. Использованный base и URL вебхука печатаются в лог на уровне `log` — см. §4 Dev |
+| `DEV_TUNNEL_PORT`                                                                           | `4200`                                                                  | `DevTunnelService` — целевой порт dev-туннеля `tuna http ${DEV_TUNNEL_PORT}` для Telegram вебхуков в dev; не обязан совпадать с `PORT`                                                                                                                                                                                                                                   |
+| `GITHUB_PERSONAL_ACCESS_TOKEN`                                                              | (не задан)                                                              | MCP `github` (Docker-образ `ghcr.io/github/github-mcp-server`)                                                                                                                                                                                                                                                                                                           |
 
 **Примечания:**
 
@@ -72,8 +73,27 @@ environment variable: DATABASE_URL`. `start-dev.sh` и `start-prod.sh`
 npm run install:all              # root + backend + frontend
 cp backend/.env.example backend/.env
 npm run start:dev                # = ./start-dev.sh
-# backend :3000, frontend :4200 (ng serve + proxy /api), tunnel tuna
+# backend :3000, frontend :4200 (ng serve + proxy /api), HTTPS-туннель tuna.am под управлением backend-а (dev только при пустом TELEGRAM_WEBHOOK_BASE_URL)
+npx pm2 logs kaufman-bot-backend   # здесь же — публичный адрес dev-туннеля
 ```
+
+**Где смотреть адрес туннеля.** `DevTunnelService` при подъёме печатает строки
+уровня `log` (дефолт PM2/Nest их показывает):
+
+```text
+Dev tunnel started at https://6iieqz-54-37-198-215.a.2na.am
+Public base URL: https://6iieqz-54-37-198-215.a.2na.am [dev tunnel (tuna http 4200)]
+Dev tunnel forwards: https://6iieqz-54-37-198-215.a.2na.am -> http://127.0.0.1:4200
+Telegram webhook URL: https://6iieqz-54-37-198-215.a.2na.am/api/telegram/webhook/<botId>
+```
+
+Тот же блок появляется, когда base взят из `TELEGRAM_WEBHOOK_BASE_URL` (с
+пометкой источника) — это единственный способ заметить, что автоматический
+туннель перебит устаревшим значением из `.env`. Блок выводится один раз на пару
+(источник, адрес), а не на каждого бота; баннер tuna (аккаунт, Traffic Inspector
+`http://127.0.0.1:4040`) уходит в `debug`. При самостоятельной гибели процесса
+tuna в `warn` попадает адрес, который перестал отвечать. Подробнее —
+[pitfalls.md](pitfalls.md#tuna-dev-tunnel).
 
 Шаги `start-dev.sh`:
 
@@ -81,8 +101,8 @@ npm run start:dev                # = ./start-dev.sh
 2. `docker compose up -d` (PostgreSQL + MinIO).
 3. Ожидание healthcheck у `kaufman-bot-db` и `kaufman-bot-minio`.
 4. `npx prisma migrate deploy` из `./backend`.
-5. `npx -y pm2 start ./ecosystem.config.cjs` — три PM2-процесса: backend,
-   frontend, tunnel.
+5. `npx -y pm2 start ./ecosystem.config.cjs` — два PM2-процесса: backend и
+   frontend; dev-туннель для Telegram вебхуков поднимает сам backend.
 
 Остановка: `npm run stop:dev` (→ `./stop-dev.sh` → `pm2 delete ecosystem.config.cjs`).
 

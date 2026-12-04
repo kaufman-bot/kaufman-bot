@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { Bot } from 'grammy';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { DevTunnelService } from './dev-tunnel.service.js';
 
 /**
  * Infrastructure service responsible for registering and unregistering
@@ -15,7 +16,10 @@ import { PrismaService } from '../prisma/prisma.service.js';
 export class TelegramWebhookService implements OnApplicationBootstrap {
   private readonly logger = new Logger(TelegramWebhookService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly devTunnel: DevTunnelService,
+  ) {}
 
   /**
    * On application start, iterate all active bots and attempt webhook
@@ -23,10 +27,10 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
    * doesn't block others or the bootstrap sequence.
    */
   async onApplicationBootstrap(): Promise<void> {
-    const base = process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    const base = await this.devTunnel.getBaseUrl();
     if (!base) {
       this.logger.warn(
-        'TELEGRAM_WEBHOOK_BASE_URL is not set — webhook registration skipped',
+        'TELEGRAM_WEBHOOK_BASE_URL is not set and dev tunnel is not available — webhook registration skipped',
       );
       return;
     }
@@ -37,7 +41,6 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
     });
 
     for (const bot of bots) {
-      // Fire-and-forget: don't await so a single slow call doesn't delay start.
       void this.syncById(bot.id);
     }
   }
@@ -48,7 +51,7 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
    * no longer exists or the base URL is not configured.
    */
   async syncById(botId: string): Promise<void> {
-    const base = process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    const base = await this.devTunnel.getBaseUrl();
     if (!base) return;
 
     const row = await this.prisma.telegramBot.findUnique({
@@ -83,7 +86,7 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
    * webhook pointing to our server).
    */
   async unregisterByToken(botToken: string): Promise<void> {
-    const base = process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    const base = await this.devTunnel.getBaseUrl();
     if (!base) return;
 
     try {

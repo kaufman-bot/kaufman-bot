@@ -31,13 +31,16 @@ describe('TelegramWebhookService', () => {
   let prisma: ReturnType<typeof makePrismaMock>;
   let service: TelegramWebhookService;
   let fakeBot: ReturnType<typeof createFakeBot>;
+  let devTunnel: { getBaseUrl: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
     vi.clearAllMocks();
     prisma = makePrismaMock();
-    service = new TelegramWebhookService(prisma.instance);
+    devTunnel = {
+      getBaseUrl: vi.fn().mockResolvedValue('https://example.com'),
+    };
+    service = new TelegramWebhookService(prisma.instance, devTunnel as any);
     fakeBot = createFakeBot();
-    // Override the protected createBot method
     vi.spyOn(
       service as unknown as { createBot: (token: string) => unknown },
       'createBot',
@@ -45,16 +48,8 @@ describe('TelegramWebhookService', () => {
   });
 
   describe('onApplicationBootstrap', () => {
-    it('warns and skips when TELEGRAM_WEBHOOK_BASE_URL is empty', async () => {
-      delete process.env.TELEGRAM_WEBHOOK_BASE_URL;
-
-      await service.onApplicationBootstrap();
-
-      expect(prisma.findMany).not.toHaveBeenCalled();
-    });
-
-    it('warns and skips when base URL is empty string', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = '';
+    it('skips when base URL is not available', async () => {
+      devTunnel.getBaseUrl.mockResolvedValueOnce(null);
 
       await service.onApplicationBootstrap();
 
@@ -62,7 +57,6 @@ describe('TelegramWebhookService', () => {
     });
 
     it('queries active bots and attempts setWebhook for each', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://example.com';
       prisma.findMany.mockResolvedValue([
         { id: 'bot-1', botToken: 'token-1', webhookSecret: 'secret-1' },
       ]);
@@ -74,11 +68,13 @@ describe('TelegramWebhookService', () => {
 
       await service.onApplicationBootstrap();
 
+      // Once for the bootstrap resolve, once more inside the fire-and-forget
+      // syncById that bootstrap kicks off for the bot.
+      expect(devTunnel.getBaseUrl).toHaveBeenCalledTimes(2);
       expect(prisma.findMany).toHaveBeenCalledWith({
         where: { isActive: true },
         select: { id: true, botToken: true, webhookSecret: true },
       });
-      // Give fire-and-forget microtasks time to settle
       await vi.waitFor(() => {
         expect(fakeBot.api.setWebhook).toHaveBeenCalled();
       });
@@ -87,7 +83,6 @@ describe('TelegramWebhookService', () => {
 
   describe('syncById', () => {
     it('calls setWebhook when bot is active', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://example.com';
       prisma.findUnique.mockResolvedValue({
         botToken: 'token-abc',
         webhookSecret: 'secret-xyz',
@@ -96,6 +91,7 @@ describe('TelegramWebhookService', () => {
 
       await service.syncById('bot-1');
 
+      expect(devTunnel.getBaseUrl).toHaveBeenCalled();
       expect(prisma.findUnique).toHaveBeenCalledWith({
         where: { id: 'bot-1' },
         select: { botToken: true, webhookSecret: true, isActive: true },
@@ -107,7 +103,6 @@ describe('TelegramWebhookService', () => {
     });
 
     it('calls deleteWebhook when bot is inactive', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://example.com';
       prisma.findUnique.mockResolvedValue({
         botToken: 'token-abc',
         webhookSecret: 'secret-xyz',
@@ -121,7 +116,6 @@ describe('TelegramWebhookService', () => {
     });
 
     it('skips silently when bot not found', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://example.com';
       prisma.findUnique.mockResolvedValue(null);
 
       await service.syncById('bot-nonexistent');
@@ -131,7 +125,6 @@ describe('TelegramWebhookService', () => {
     });
 
     it('swallows Telegram API errors (best-effort)', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://example.com';
       prisma.findUnique.mockResolvedValue({
         botToken: 'token-abc',
         webhookSecret: 'secret-xyz',
@@ -141,31 +134,29 @@ describe('TelegramWebhookService', () => {
         new Error('Network timeout'),
       );
 
-      // Should NOT throw
       await expect(service.syncById('bot-1')).resolves.toBeUndefined();
     });
 
-    it('skips when base URL is not configured', async () => {
-      delete process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    it('skips when base URL is not available', async () => {
+      devTunnel.getBaseUrl.mockResolvedValueOnce(null);
 
       await service.syncById('bot-1');
 
       expect(prisma.findUnique).not.toHaveBeenCalled();
       expect(fakeBot.api.setWebhook).not.toHaveBeenCalled();
+      expect(fakeBot.api.deleteWebhook).not.toHaveBeenCalled();
     });
   });
 
   describe('unregisterByToken', () => {
     it('calls deleteWebhook with the given token', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://example.com';
-
       await service.unregisterByToken('some-token');
 
+      expect(devTunnel.getBaseUrl).toHaveBeenCalled();
       expect(fakeBot.api.deleteWebhook).toHaveBeenCalled();
     });
 
     it('swallows errors (best-effort)', async () => {
-      process.env.TELEGRAM_WEBHOOK_BASE_URL = 'https://example.com';
       fakeBot.api.deleteWebhook.mockRejectedValueOnce(
         new Error('401 Unauthorized'),
       );
@@ -175,8 +166,8 @@ describe('TelegramWebhookService', () => {
       ).resolves.toBeUndefined();
     });
 
-    it('skips when base URL is not configured', async () => {
-      delete process.env.TELEGRAM_WEBHOOK_BASE_URL;
+    it('skips when base URL is not available', async () => {
+      devTunnel.getBaseUrl.mockResolvedValueOnce(null);
 
       await service.unregisterByToken('some-token');
 

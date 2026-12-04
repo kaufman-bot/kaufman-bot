@@ -1,2 +1,8 @@
 src/generated
 test/generated
+
+# prettier не имеет парсера для dotenv-файлов: без этой строки husky-хук pre-commit
+# падает с «No parser could be inferred» на любом коммите, трогающем .env.example
+.env
+.env.example
+.prettierignore
