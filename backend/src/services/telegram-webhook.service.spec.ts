@@ -36,7 +36,9 @@ describe('TelegramWebhookService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prisma = makePrismaMock();
-    devTunnel = { getBaseUrl: vi.fn().mockResolvedValue('https://example.com') };
+    devTunnel = {
+      getBaseUrl: vi.fn().mockResolvedValue('https://example.com'),
+    };
     service = new TelegramWebhookService(prisma.instance, devTunnel as any);
     fakeBot = createFakeBot();
     vi.spyOn(
