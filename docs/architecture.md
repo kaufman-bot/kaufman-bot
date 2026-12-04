@@ -176,6 +176,14 @@ await app.listen(process.env.PORT ?? 3000);
 | `/api/v1/telegram/launch`                                                                                 | Deep-link привязки (AUTH, возвращает url+token)           |
 | `/api/telegram/webhook/:botId`                                                                            | Публичный приём Telegram-обновлений (VERSION_NEUTRAL)     |
 | `/swagger`                                                                                                | Swagger UI (без `/api/v1`)                                |
+
+В dev-режиме бэкенда (`APP_ENV=development`) базовый HTTPS-оригин для
+`/api/telegram/webhook/:botId` может приходить от dev-туннеля `tuna.am`:
+`DevTelegramWebhookTunnelService` пытается поднять туннель к локальному порту
+бэкенда и передаёт полученный URL в `TelegramWebhookService`. При неуспехе
+туннеля или в нережиме разработки сервис остаётся на статическом
+`TELEGRAM_WEBHOOK_BASE_URL`, и другие HTTP-маршруты продолжают работать
+как раньше.
 | `/api/v1/taxi/cities`, `taxi/services`, `taxi/departure-slots`, `taxi/passenger-options`, `taxi/drivers*` | Справочники такси и водители с машинами (ADMIN)           |
 | `/api/v1/taxi/price-matrix*`                                                                              | Матрица цен: чтение, пара, авторасчёт (ADMIN)             |
 | `/api/v1/taxi/orders*`                                                                                    | Заказы такси: список (`?status=`) и смена статуса (ADMIN) |

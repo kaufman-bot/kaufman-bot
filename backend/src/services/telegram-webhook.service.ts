@@ -102,6 +102,24 @@ export class TelegramWebhookService implements OnApplicationBootstrap {
    * protected/overridable method so tests can spy or replace it without
    * mocking the grammy module itself.
    */
+  private async resolveBaseUrl(): Promise<string | null> {
+    const devMode = process.env.APP_ENV === 'development';
+    const devTunnelEnabled =
+      process.env.TELEGRAM_WEBHOOK_DEV_TUNNEL_ENABLED === 'true';
+    const staticBase = process.env.TELEGRAM_WEBHOOK_BASE_URL;
+
+    if (!devMode || !devTunnelEnabled) {
+      return staticBase ?? null;
+    }
+
+    const tunnelBase = await this.devTunnel.ensureTunnelStarted();
+    if (tunnelBase) {
+      return tunnelBase;
+    }
+
+    return staticBase ?? null;
+  }
+
   protected createBot(token: string): Bot {
     return new Bot(token);
   }

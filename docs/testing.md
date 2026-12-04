@@ -161,6 +161,17 @@ cd backend && npm run test:e2e
 Сгенерированный SDK **в VCS** — чтобы `npm run test:e2e` работал на свежем
 клоне без предварительной генерации; в `.prettierignore` добавлен.
 
+### 2.1. Dev-туннель Telegram в dev-режиме
+
+- Поведение dev-туннеля покрыто **unit-спеками**: `dev-telegram-webhook-tunnel.service.spec.ts`
+  проверяет запуск/ошибки/кэширование URL, а `telegram-webhook.service.spec.ts`
+  — выбор базы (`TELEGRAM_WEBHOOK_BASE_URL` vs `tuna.am`) для dev/prod режимов.
+- Отдельного e2e, поднимающего реальный `tuna` в CI, нет: внешний сервис нестабилен;
+  smoke-проверка делается локально: запустить backend с `APP_ENV=development`,
+  `TELEGRAM_WEBHOOK_DEV_TUNNEL_ENABLED=true` и подложенным `TUNA_API_KEY`,
+  убедиться по логам, что при недоступном `tuna.am` старт не падает, а вебхуки
+  в dev продолжают работать через статический `TELEGRAM_WEBHOOK_BASE_URL`.
+
 ## 3. Frontend unit — Jest
 
 Конфиг

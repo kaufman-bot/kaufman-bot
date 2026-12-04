@@ -249,8 +249,24 @@ Real Telegram Bot API integration via [grammY](https://grammy.dev). Each bot is 
 - **Token masking**: `botToken` is stored verbatim but only returned as `first6…last4`; the per-bot `webhookSecret` is never surfaced in DTOs.
 - **Settings**: arbitrary JSON object (`settings: { ... }`) stored/returned as-is; `null` clears it.
 - **isActive toggle**: handled through the regular `PATCH` endpoint.
-- **Webhook lifecycle** (`TelegramWebhookService`): on app start, best-effort `setWebhook` for all active bots; on create/update/enable → set, on disable → delete, on delete → unregister. Errors are logged, never thrown. When `TELEGRAM_WEBHOOK_BASE_URL` is empty, registration is skipped with a warning.
-- **Environment**: `TELEGRAM_WEBHOOK_BASE_URL` (public HTTPS origin; e.g. `https://your-domain.com` → webhook URL becomes `https://your-domain.com/api/telegram/webhook/<botId>`).
+- **Webhook lifecycle** (`TelegramWebhookService`): on app start, best-effort `setWebhook` for all active bots; on create/update/enable → set, on disable → delete, on delete → unregister. In dev-режиме, при `APP_ENV=development` и `TELEGRAM_WEBHOOK_DEV_TUNNEL_ENABLED=true`, сервис сначала пытается получить базовый HTTPS-URL через `DevTelegramWebhookTunnelService` (`tuna http <PORT>`), а при ошибке туннеля падает обратно на статический `TELEGRAM_WEBHOOK_BASE_URL`. Errors are logged, never thrown.
+- **Environment**: `TELEGRAM_WEBHOOK_BASE_URL` (public HTTPS origin; e.g. `https://your-domain.com` → webhook URL becomes `https://your-domain.com/api/telegram/webhook/<botId>`); dev-туннель включается переменными `APP_ENV=development`, `TELEGRAM_WEBHOOK_DEV_TUNNEL_ENABLED=true` и `TUNA_API_KEY` для доступа к `tuna.am`.
+
+### Dev-режим dev-туннеля бэкенда
+
+- В dev-окружении backend читает `APP_ENV=development` и при включённом флаге
+  `TELEGRAM_WEBHOOK_DEV_TUNNEL_ENABLED=true` пытается поднять HTTPS-туннель через
+  `tuna.am` к локальному HTTP-серверу (порт `PORT`, по умолчанию `3000`).
+- Успешно полученный URL туннеля используется как базовый origin для регистрации
+  вебхуков всех активных Telegram-ботов; тот же origin может использоваться и
+  другими dev-маршрутами сайта, которым нужен публичный HTTPS-доступ.
+- Если `tuna.am` недоступен, конфигурация неполная или `TUNA_API_KEY` не задан,
+  туннель не стартует: backend продолжает запуск, ошибки логируются, а
+  регистрация вебхуков переходит на статический `TELEGRAM_WEBHOOK_BASE_URL`
+  (если он задан) либо пропускается.
+- В non-dev режимах (`APP_ENV` не `development`) и/или при
+  `TELEGRAM_WEBHOOK_DEV_TUNNEL_ENABLED=false` вызов `tuna.am` не выполняется —
+  поведение остаётся полностью статическим и совместимым с продом.
 
 ### Target assignment & deep-link binding
 
