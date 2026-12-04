@@ -1445,3 +1445,44 @@ assoc=CONTRIBUTOR. Решение о судьбе артефакта прини�
 переиспользоваться в новом цикле (повторная задача по тому же объекту). Тест-фикстуры
 по умолчанию создавали только открытые PR — регресс ловится кейсом «по ветке только
 merged PR».
+
+
+<a id="tuna-dev-tunnel"></a>
+
+## Dev-туннель tuna: адрес приходит только в stderr, а непустой `TELEGRAM_WEBHOOK_BASE_URL` его глушит
+
+**Symptom.** После `npm run start:dev` в логах backend нет адреса туннеля, в
+`pm2 logs` мелькает `Dev tunnel did not become ready within 15000ms; skipping dev
+tunnel`, Telegram-мост молчит в обе стороны, а сохранённый в мессенджере адрес
+`tuna`-хоста отвечает 404 «Туннель не найден».
+
+**Root cause.** Две независимые ловушки:
+
+- tuna CLI пишет весь баннер — включая
+  `level=info msg="Forwarding https://<host>.a.2na.am -> 127.0.0.1:4200"` — в
+  **stderr**, stdout остаётся пустым. Парсер, который ждёт URL в stdout, никогда
+  его не находит, таймаут глушит подъём, а туннель убивается.
+- непустой `TELEGRAM_WEBHOOK_BASE_URL` приоритетнее dev-туннеля, а tuna выдаёт
+  **новый хост на каждый старт процесса**. Значение, переписанное в `.env` руками,
+  протухает при первом же рестарте: `setWebhook` регистрирует мёртвый адрес,
+  Telegram не шлёт апдейты, привязка `telegramChatId` не появляется — оба
+  направления моста мертвы от одной причины.
+
+**Fix / pattern.** `DevTunnelService` режет вывод обоих потоков на строки и берёт
+только `https://`-URL с туннельным суффиксом (`.tuna.am`, `.2na.am`); строки
+`level=error|warn|fatal` и служебные хосты (`api.tuna.am` — он делит суффикс с
+туннельными именами) пропускаются, иначе ошибка логина выдалась бы за адрес туннеля.
+После получения адреса потоки `resume()`-ятся (не `destroy()` — иначе tuna ловит
+EPIPE на остатке баннера).
+
+В dev `TELEGRAM_WEBHOOK_BASE_URL` держат **пустым**, а адрес берут из логов: тот же
+`getBaseUrl()` печатает `Public base URL: … [источник]`, `Dev tunnel forwards: … ->
+http://127.0.0.1:<port>` и `Telegram webhook URL: …/api/telegram/webhook/<botId>`.
+Непустое значение теперь само видно в логах с пометкой источника — это и есть
+диагноз «туннель перебит ручным base».
+
+**Boundary.** Режим `NODE_ENV=development` с автоматическим туннелем из change
+`sdelat-tak-chtoby-https-tuna-am-v-rezhime-razrabotki-zapuska`; в prod
+`TELEGRAM_WEBHOOK_BASE_URL` обязателен и туннель не поднимается. Побочный эффект
+общий для любого управления дочерним процессом из `nest start --watch`: осиротевший
+`tuna http` переживает рестарт и держит мёртвый хост (`pgrep -af "tuna http"`).

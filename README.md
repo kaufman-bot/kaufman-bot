@@ -160,7 +160,7 @@ Angular SPA ─────HTTP─────▶ /api/v1 (NestJS) ──Prisma�
 - **Бот** — `ChatService` принимает сообщение (текст или нажатие кнопки) и в той же транзакции заводит outbox-задачу; `BotPluginsService` отдаёт её первому подходящему плагину и пишет ответ `BOT`; после рестарта sweep доводит незакрытые задачи. Ответ визарда может прийти правкой последнего пузыря (`editLast`), а не новым сообщением.
 - **Каналы доставки** — `MessageChannelService` одним резолвером решает, куда уходит реплика (только веб или веб + Telegram), и тем же решением пишется снимок `channel`/`botName` в строку сообщения — история и фактическая доставка не расходятся.
 - **Frontend** — Angular: дашборд, `/chat`, `/mock-bot`, `/telegram-bots` и раздел `/taxi`; в dev ходит в API через прокси `/api` (`frontend/proxy.conf.json`).
-- **Dev** — backend `:3000`, `ng serve` `:4200` и HTTPS-туннель tuna.am, который в dev поднимает сам backend при пустом `TELEGRAM_WEBHOOK_BASE_URL`.
+- **Dev** — backend `:3000`, `ng serve` `:4200` и HTTPS-туннель tuna.am, который в dev поднимает сам backend при пустом `TELEGRAM_WEBHOOK_BASE_URL`; поднятый адрес попадает в логи backend (`Public base URL: …`).
 - **Prod** — бэкенд раздаёт собранный фронтенд через `ServeStaticModule`: приложение, API и Swagger живут на одном порту `:3000`.
 - **Контракт** — DTO со Swagger-декораторами → `swagger.json` → типизированный SDK (`@hey-api/openapi-ts`) → e2e-тесты.
 
@@ -385,8 +385,13 @@ MINIO_USE_SSL=false
 # Telegram integration (real Bot API via grammy)
 # Публичный HTTPS-origin, куда Telegram доставляет вебхуки:
 # ${TELEGRAM_WEBHOOK_BASE_URL}/api/telegram/webhook/<botId>.
-# Пусто → регистрация вебхука пропускается с предупреждением.
+# В dev оставлять пустым: backend сам поднимает tuna-туннель и сам печатает
+# его адрес в логи. Непустое значение перебивает dev-туннель и протухает при
+# каждом рестарте (tuna выдаёт новый хост).
 TELEGRAM_WEBHOOK_BASE_URL=
+
+# Порт, куда форвардит dev-туннель (`tuna http ${DEV_TUNNEL_PORT}`), только dev.
+DEV_TUNNEL_PORT=4200
 ```
 
 `SeedService` при старте читает `ADMIN_*` и `USER{1,2}_*` (upsert по email/ключу,
@@ -436,13 +441,21 @@ npm run stop:dev
   `/mock-bot`, `/telegram-bots` и `/taxi` (админка такси)
 - Backend API: http://localhost:3000/api/v1
 - Swagger UI: http://localhost:3000/swagger
-- Туннель: публичный адрес выдаёт tuna при старте backend-а (см. `npx pm2 logs kaufman-bot-backend`); dev-сервер разрешает хосты `*.ru.tuna.am` и `*.2na.am`
+- Туннель: адрес печатает сам backend при старте — `npx pm2 logs kaufman-bot-backend`
+  (или вывод `npm run start:dev`) содержит строки `Dev tunnel started at …`,
+  `Public base URL: …`, `Dev tunnel forwards: … -> http://127.0.0.1:4200` и
+  `Telegram webhook URL: …/api/telegram/webhook/<botId>`; dev-сервер разрешает
+  хосты `*.ru.tuna.am` и `*.2na.am`. Хост выдаётся новый на каждый старт, поэтому
+  адрес берут только из логов.
 
-**Реальный Telegram в dev.** Чтобы мост заработал в обе стороны, публичный
-HTTPS-адрес туннеля нужно записать в `TELEGRAM_WEBHOOK_BASE_URL` в
-`backend/.env` и перезапустить backend — при старте он best-effort регистрирует
-`setWebhook` для всех активных ботов (токен берётся из реестра, секрет вебхука
-генерируется на этапе создания бота). Дальше: завести бота в `/telegram-bots`,
+**Реальный Telegram в dev.** `TELEGRAM_WEBHOOK_BASE_URL` оставлять **пустым**:
+backend сам поднимает tuna-туннель, сам логирует его адрес и best-effort
+регистрирует `setWebhook` для всех активных ботов (токен берётся из реестра, секрет
+вебхука генерируется на этапе создания бота). Ручная запись адреса в
+`TELEGRAM_WEBHOOK_BASE_URL` — это fallback для случая, когда автоматический
+туннель недоступен; такой base перебивает dev-туннель и требует обновления после
+каждого рестарта (протухший хост регистрирует вебхук в никуда — молчат оба
+направления моста). Дальше: завести бота в `/telegram-bots`,
 назначить его пользователю как цель (`PUT /admin/users/:id/telegram-target`),
 нажать «Запустить» и выполнить `/start` в Telegram — только после этого
 появляется привязка `telegramChatId`, и ответы бота уходят в чат Telegram.
