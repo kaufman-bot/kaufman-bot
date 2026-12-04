@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: Автоматический dev-туннель для backend в режиме разработки
-Система SHALL в dev-окружении автоматически поднимать HTTPS-туннель до backend-порта и получать публичный URL, пригодный для регистрации Telegram вебхуков, когда `TELEGRAM_WEBHOOK_BASE_URL` не задан.
+Система SHALL в dev-окружении автоматически поднимать HTTPS-туннель до порта, задаваемого переменной окружения `DEV_TUNNEL_PORT` (по умолчанию `4200`), и получать публичный URL, пригодный для регистрации Telegram вебхуков, когда `TELEGRAM_WEBHOOK_BASE_URL` не задан; порт туннеля не обязан совпадать с серверным портом backend.
 
 #### Scenario: Dev-туннель поднимается при старте backend
 - **WHEN** backend запускается с `NODE_ENV=development` и пустым `TELEGRAM_WEBHOOK_BASE_URL`
