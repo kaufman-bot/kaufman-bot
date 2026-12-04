@@ -48,7 +48,8 @@ environment variable: DATABASE_URL`. `start-dev.sh` и `start-prod.sh`
 | `USER2_EMAIL` / `USER2_PASSWORD` / `USER2_API_KEY`                                          | `user2@kaufman.bot` / `change-me` / `change-me`                         | `SeedService.seedDefaultUser` — второй demo-USER                                                                                                     |
 | `MINIO_ENDPOINT` / `MINIO_PORT` / `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` / `MINIO_USE_SSL` | `localhost` / `29000` / `minioadmin` / `minioadmin123` / `false`        | `minio-storage` MCP (приложение пока не использует напрямую)                                                                                         |
 | `E2E_BASE_URL`                                                                              | (не задан)                                                              | e2e-тесты — переключает baseUrl; дефолт `http://localhost:3000`                                                                                      |
-| `TELEGRAM_WEBHOOK_BASE_URL`                                                                 | (не задан)                                                              | `TelegramWebhookService` — публичный HTTPS-origin для `setWebhook` (`${base}/api/telegram/webhook/<botId>`); пусто → регистрация пропускается с warn |
+| `TELEGRAM_WEBHOOK_BASE_URL`                                                                 | (не задан)                                                              | `TelegramWebhookService` + `DevTunnelService` — публичный HTTPS-origin для `setWebhook` (`${base}/api/telegram/webhook/<botId>`); в dev при пустом значении backend пытается поднять dev-туннель через tuna.am и использовать его URL, в prod или при явном base туннель не запускается |
+| `DEV_TUNNEL_PORT`                                                                           | `4200`                                                                  | `DevTunnelService` — целевой порт dev-туннеля `tuna http ${DEV_TUNNEL_PORT}` для Telegram вебхуков в dev; не обязан совпадать с `PORT`                                                     |
 | `GITHUB_PERSONAL_ACCESS_TOKEN`                                                              | (не задан)                                                              | MCP `github` (Docker-образ `ghcr.io/github/github-mcp-server`)                                                                                       |
 
 **Примечания:**
@@ -72,7 +73,7 @@ environment variable: DATABASE_URL`. `start-dev.sh` и `start-prod.sh`
 npm run install:all              # root + backend + frontend
 cp backend/.env.example backend/.env
 npm run start:dev                # = ./start-dev.sh
-# backend :3000, frontend :4200 (ng serve + proxy /api), tunnel tuna
+# backend :3000, frontend :4200 (ng serve + proxy /api), HTTPS-туннель tuna.am под управлением backend-а (dev только при пустом TELEGRAM_WEBHOOK_BASE_URL)
 ```
 
 Шаги `start-dev.sh`:
@@ -81,8 +82,8 @@ npm run start:dev                # = ./start-dev.sh
 2. `docker compose up -d` (PostgreSQL + MinIO).
 3. Ожидание healthcheck у `kaufman-bot-db` и `kaufman-bot-minio`.
 4. `npx prisma migrate deploy` из `./backend`.
-5. `npx -y pm2 start ./ecosystem.config.cjs` — три PM2-процесса: backend,
-   frontend, tunnel.
+5. `npx -y pm2 start ./ecosystem.config.cjs` — два PM2-процесса: backend и
+   frontend; dev-туннель для Telegram вебхуков поднимает сам backend.
 
 Остановка: `npm run stop:dev` (→ `./stop-dev.sh` → `pm2 delete ecosystem.config.cjs`).
 

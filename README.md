@@ -160,7 +160,7 @@ Angular SPA ─────HTTP─────▶ /api/v1 (NestJS) ──Prisma�
 - **Бот** — `ChatService` принимает сообщение (текст или нажатие кнопки) и в той же транзакции заводит outbox-задачу; `BotPluginsService` отдаёт её первому подходящему плагину и пишет ответ `BOT`; после рестарта sweep доводит незакрытые задачи. Ответ визарда может прийти правкой последнего пузыря (`editLast`), а не новым сообщением.
 - **Каналы доставки** — `MessageChannelService` одним резолвером решает, куда уходит реплика (только веб или веб + Telegram), и тем же решением пишется снимок `channel`/`botName` в строку сообщения — история и фактическая доставка не расходятся.
 - **Frontend** — Angular: дашборд, `/chat`, `/mock-bot`, `/telegram-bots` и раздел `/taxi`; в dev ходит в API через прокси `/api` (`frontend/proxy.conf.json`).
-- **Dev** — backend `:3000`, `ng serve` `:4200` и tuna-туннель под управлением PM2.
+- **Dev** — backend `:3000`, `ng serve` `:4200` и HTTPS-туннель tuna.am, который в dev поднимает сам backend при пустом `TELEGRAM_WEBHOOK_BASE_URL`.
 - **Prod** — бэкенд раздаёт собранный фронтенд через `ServeStaticModule`: приложение, API и Swagger живут на одном порту `:3000`.
 - **Контракт** — DTO со Swagger-декораторами → `swagger.json` → типизированный SDK (`@hey-api/openapi-ts`) → e2e-тесты.
 
@@ -339,7 +339,7 @@ npm run start:dev
 2. Запуск PostgreSQL и MinIO в Docker
 3. Ожидание healthcheck обоих сервисов
 4. Применение Prisma-миграций
-5. Запуск backend (порт 3000), frontend (порт 4200) и tuna-туннеля через PM2
+5. Запуск backend (порт 3000) и frontend (порт 4200) через PM2; dev-туннель управляется backend-ом (tuna.am, `DEV_TUNNEL_PORT`).
 
 ### 4. Проверка MCP
 
@@ -418,7 +418,7 @@ npm run start:dev
 2. Запуск PostgreSQL (образ `pgvector/pgvector:pg18`) и MinIO через `docker compose up -d`
 3. Ожидание healthcheck обоих сервисов
 4. Применение Prisma-миграций
-5. Запуск backend (порт 3000), frontend (порт 4200) и tuna-туннеля через PM2
+5. Запуск backend (порт 3000) и frontend (порт 4200) через PM2; dev-туннель управляется backend-ом (tuna.am, `DEV_TUNNEL_PORT`).
 
 **Остановка:**
 
@@ -436,7 +436,7 @@ npm run stop:dev
   `/mock-bot`, `/telegram-bots` и `/taxi` (админка такси)
 - Backend API: http://localhost:3000/api/v1
 - Swagger UI: http://localhost:3000/swagger
-- Туннель: публичный адрес выдаёт tuna при старте (см. `npx pm2 logs kaufman-bot-tunnel`); dev-сервер разрешает хосты `*.ru.tuna.am` и `*.2na.am`
+- Туннель: публичный адрес выдаёт tuna при старте backend-а (см. `npx pm2 logs kaufman-bot-backend`); dev-сервер разрешает хосты `*.ru.tuna.am` и `*.2na.am`
 
 **Реальный Telegram в dev.** Чтобы мост заработал в обе стороны, публичный
 HTTPS-адрес туннеля нужно записать в `TELEGRAM_WEBHOOK_BASE_URL` в
