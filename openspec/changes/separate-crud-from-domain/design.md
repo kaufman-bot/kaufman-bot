@@ -29,18 +29,25 @@
 Распределение бэкенда:
 
 - **crud/controllers:** admin-users, api-keys, button-presets, taxi-catalog, taxi-price-matrix, telegram-bots.
-- **crud/services:** api-keys, button-presets, taxi-catalog, telegram-bots, users.
-- **domain/controllers:** auth, chat, mock-bot, taxi-orders, telegram-launch, telegram-webhook, health, time.
+- **crud/services:** api-keys, button-presets, taxi-catalog, telegram-bots, users; `taxi-price-matrix` (чтение/запись пар цен, см. D5).
+- **domain/controllers:** auth, chat, mock-bot, taxi-orders, telegram-launch, telegram-webhook, health, time; новые `admin-user-target` (см. D2) и `taxi-pricing` (см. D5).
 - **domain/services:** auth, chat, chat-events, message-channel, mock-bot, taxi-car-assignment, taxi-orders, telegram-binding, telegram-bridge, telegram-webhook, dev-tunnel; новый `taxi-pricing.service` (см. D5).
-- **domain/dto:** auth, chat, keyboard, mock-bot, telegram-launch, telegram-target; **domain/plugins:** весь каталог `plugins/`.
+- **domain/dto:** auth, chat, mock-bot, telegram-launch, telegram-target; **domain/plugins:** весь каталог `plugins/`.
 
 Альтернатива «фича-папки» (`src/crud/taxi-catalog/` с колокацией controller+service+dto) отклонена: сохраняем привычный типовой расклад — меньше churn при `git mv`, проще ревью, единообразно с текущими колокационными спеками (спека едет вместе с исходником в ту же подпапку).
 
-Правило зависимостей: **crud → domain запрещено, domain → crud разрешён** (домен может переиспользовать стек, стек не знает о домене). DTO, нужные обеим зонам (`error.dto.ts` с ApiErrorDto), живут в `crud/dto/`.
+Правило зависимостей: **crud → domain запрещено, domain → crud разрешён** (домен может переиспользовать стек, стек не знает о домене). DTO, нужные обеим зонам, живут в `crud/dto/`: `error.dto.ts` (ApiErrorDto) и `keyboard.dto.ts` (его импортирует crud-овый `button-presets.dto` и инфраструктура `utils/`/`interfaces/`), поэтому в перечне domain/dto выше `keyboard` нет.
 
 ### D2. Разрешение существующей crud→domain зависимости
 
 `taxi-catalog.service.ts` (crud) импортирует `TAXI_CAR_BUSY_STATUSES` из `taxi-car-assignment.service.ts` (domain) для проверки «машина занята» перед удалением. Константа статусов переезжает в инфраструктуру `src/constants/taxi.constants.ts`, а сам запрос «есть ли активный заказ у машин водителя» выполняется внутри crud-сервиса как его хук `assertDeletable` — фильтрация по статусам из констант это работа с хранилищем, не бизнес-логика. Альтернатива (инъекция доменного сервиса-назначателя в crud-сервис) отклонена: перевёрнутая зависимость сложнее и связывает зоны сильнее.
+
+Реализация вскрыла ещё две crud→domain-связки, разрешённые так:
+
+- `admin-users.controller` (crud) держал эндпоинт `PUT :id/telegram-target`, целиком делегирующий доменному `TelegramBindingService.setTarget` — это доменная операция (резолв владения ботом при назначении цели). Эндпоинт переезжает в новый `domain/controllers/admin-user-target.controller.ts` с тем же префиксом `admin/users`, guard-конвертом и прежним `operationId`; `telegram-target.dto` переезжает в `domain/dto`. Альтернатива (порт-интерфейс для crud-контроллера) отклонена: здесь кастомна сама операция, а не её реализация.
+- `telegram-bots.controller` (crud) вызывал доменный `TelegramWebhookService` fire-and-forget после create/update/remove — сайд-эффект жизненного цикла, который не вынести из контроллера без событийной шины (новая зависимость — за пределами этого изменения). Контроллер теперь зависит только от порта `BotWebhookSyncPort` в инфраструктуре `src/interfaces/bot-webhook-port.interface.ts`; реализация — доменный `TelegramWebhookService`, привязанный в AppModule через `useExisting` (паттерн существующего `TelegramSender`). Альтернатива «перенести crud-контроллер ботов в домен» отклонена: его четыре маршрута — типовой entity-CRUD.
+
+В обоих случаях HTTP-контракт не меняется; `operationId` переехавших операций фиксируется явно (`@ApiOperation({ operationId })` со старым значением), чтобы сгенерированный SDK и e2e-вызовы остались без правок (см. D6).
 
 ### D3. Бэкенд-стек: абстрактные базовые классы, не фабрики классов
 
@@ -62,7 +69,7 @@
 
 ### D5. Разделение смешанных модулей
 
-- Бэкенд: `taxi-price-matrix.controller` (crud) остаётся CRUD-контроллером; `autoCalc` — доменная операция → метод уходит в новый `domain/services/taxi-pricing.service.ts`, контроллер делегирует оба сервиса. Гет матрицы и setPairPrice остаются в crud-сервисе.
+- Бэкенд: `taxi-price-matrix.controller` (crud) остаётся CRUD-контроллером (GET матрицы, PUT пары); `autoCalc` — доменная операция → метод уходит в новый `domain/services/taxi-pricing.service.ts`, а его маршрут — в новый `domain/controllers/taxi-pricing.controller.ts` с тем же префиксом `taxi/price-matrix`, guard-конвертом и прежним `operationId` (crud-контроллер, делегирующий доменному сервису, нарушил бы правило зависимостей из D1). Чистые хелперы `requirePrice`/`normalizePair` экспортируются из crud-сервиса для доменного переиспользования (domain → crud разрешён).
 - Фронтенд: `taxi.service.ts` распадается на `crud/taxi/` (data-source справочников: cities, services, slots, passenger-options, drivers+cars) и `app/domain/taxi/` (`taxi-pricing.service`: matrix/setPairPrice/autoCalc; `taxi-orders.service`: loadOrders/updateOrderStatus с patch-in-place). Страницы orders и prices переезжают в `domain/taxi/`, cities/services/slots/passenger-options/drivers и layout-оболочка — в `crud/taxi/`; маршруты `/taxi/*` в `app.routes.ts` сохраняются и лишь перенаправляются на новые пути. Альтернатива «не резать taxi.service, оставить один файл» отклонена — она противоречит требованию разделения зон.
 
 ### D6. Порядок миграции и контроль контракта
