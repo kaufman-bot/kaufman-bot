@@ -289,7 +289,7 @@ if [ "FAIL" = "${PRETTIER_MODE:-}" ]; then
   echo "prettier: mock failure" >&2
   exit 2
 fi
-shift 2 # --write --
+shift 3 # --write --ignore-existing --
 for f in "$@"; do [ -f "$f" ] && printf '// formatted\n' >> "$f"; done
 EOS
   chmod +x "$SB/backend/node_modules/.bin/prettier"
@@ -300,7 +300,9 @@ EOS
   git -C "$SB" add -A
   git -C "$SB" commit -qm init
 
-  run_hook() { ( cd "$1" && timeout 60 bash "$OPS/.husky/pre-commit" ); }
+  # husky вызывает хук как `sh -e "$s"`, а не через shebang, поэтому тестируем именно под sh:
+  # bash-конструкции (массивы, process substitution, `set -o pipefail`) здесь бы прошли зря.
+  run_hook() { ( cd "$1" && timeout 60 sh -e "$OPS/.husky/pre-commit" ); }
 
   # (а) обычный кейс: один staged-файл, второй изменён, но не staged
   printf 'const a = 2\n' > "$SB/backend/src/kept.ts"
@@ -326,6 +328,7 @@ EOS
   assert_call "prettier получил файл с пробелом" "space file.ts" "$(cat "$CALLS_LOG")"
 
   # (в) падение prettier обязано валить коммит
+  git -C "$SB" commit -qm wip-fail
   printf 'const a = 3\n' > "$SB/backend/src/kept.ts"
   git -C "$SB" add backend/src/kept.ts
   out="$(PRETTIER_MODE=FAIL run_hook "$SB" 2>&1)"; rc=$?
@@ -354,7 +357,7 @@ EOS
   printf 'const a = 4\n' > "$SB/backend/src/kept.ts"
   git -C "$SB" add backend/src/kept.ts
   reset_calls
-  out="$( cd "$SB/backend/src" && timeout 60 bash "$OPS/.husky/pre-commit" 2>&1 )"; rc=$?
+  out="$( cd "$SB/backend/src" && timeout 60 sh -e "$OPS/.husky/pre-commit" 2>&1 )"; rc=$?
   assert_rc "хук работает из подкаталога" 0 "$rc"
   assert_call "файл найден относительно корня репо" "src/kept.ts" "$(cat "$CALLS_LOG")"
 
