@@ -3,15 +3,16 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import { TaxiOrderStatus } from '../../generated/prisma/client.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
 import {
   TaxiOrderCarSnapshotDto,
   TaxiOrderDto,
+  TaxiOrderDynamicChoiceDto,
   TaxiOrderListDto,
   TaxiOrderServiceSnapshotDto,
   UpdateTaxiOrderStatusRequestDto,
 } from '../dto/taxi-orders.dto.js';
-import { TaxiOrderStatus } from '../../generated/prisma/client.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
 
 /**
  * Admin view over submitted taxi orders (design D2). Wizard drafts (status
@@ -97,6 +98,7 @@ export class TaxiOrdersService {
     fromCityName: string | null;
     toCityName: string | null;
     departureSlotLabel: string | null;
+    dynamicChoices: unknown;
     serviceSnapshot: unknown;
     carSnapshot: unknown;
     priceBase: number | null;
@@ -107,6 +109,9 @@ export class TaxiOrdersService {
   }): TaxiOrderDto {
     const services = Array.isArray(order.serviceSnapshot)
       ? (order.serviceSnapshot as TaxiOrderServiceSnapshotDto[])
+      : [];
+    const dynamicChoices = Array.isArray(order.dynamicChoices)
+      ? (order.dynamicChoices as TaxiOrderDynamicChoiceDto[])
       : [];
     const car =
       order.carSnapshot && typeof order.carSnapshot === 'object'
@@ -121,6 +126,7 @@ export class TaxiOrdersService {
       toCityName: order.toCityName,
       departureSlotLabel: order.departureSlotLabel,
       passengerCount: order.passengerCount,
+      dynamicChoices,
       services,
       priceBase: order.priceBase,
       priceTotal: order.priceTotal,

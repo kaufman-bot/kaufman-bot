@@ -1,11 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { TAXI_CAR_BUSY_STATUSES } from '../../constants/taxi.constants.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
 import type { Prisma } from '../../generated/prisma/client.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
 
 /**
  * Use-case service that picks a free car for a submitted order (design D11):
- * - capacity: `seats >= passengerCount`;
+ * - capacity: `seats >= passengerCount` — skipped when the draft carries no
+ *   live passenger-count answer (the system PAX step is disabled or its
+ *   chosen option is off, design D5);
+ * - color: an optional exact match on `car.color` from a dynamic step bound
+ *   with `carAttribute: 'color'`; a car without a color never matches
+ *   (design D5);
  * - equipment: the car must provide every requested car-feature service;
  * - both car and driver must be active;
  * - "free": no NEW/CONFIRMED order holds the car (TAXI_CAR_BUSY_STATUSES);
@@ -21,8 +26,9 @@ export class TaxiCarAssignmentService {
    * a `tx` client is passed (wizard confirmation).
    */
   async findFreeCar(
-    passengerCount: number,
+    passengerCount: number | null,
     requiredFeatureIds: string[],
+    color?: string | null,
     tx?: Prisma.TransactionClient | PrismaService,
   ) {
     const db = tx ?? this.prisma;
@@ -30,7 +36,8 @@ export class TaxiCarAssignmentService {
       where: {
         isActive: true,
         driver: { isActive: true },
-        seats: { gte: passengerCount },
+        ...(passengerCount !== null ? { seats: { gte: passengerCount } } : {}),
+        ...(color ? { color } : {}),
         AND: requiredFeatureIds.map((id) => ({
           features: { some: { id } },
         })),

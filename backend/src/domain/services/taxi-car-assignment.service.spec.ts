@@ -54,6 +54,42 @@ describe('TaxiCarAssignmentService (design D11)', () => {
     );
   });
 
+  it('drops the capacity filter when no live passenger count is given', async () => {
+    // The system PAX step is disabled or its chosen option is off (design D5).
+    prisma.carFindMany.mockResolvedValue([]);
+
+    await service.findFreeCar(null, ['svc-a']);
+
+    const args = prisma.carFindMany.mock.calls[0][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(args.where.seats).toBeUndefined();
+    expect(args.where.AND).toEqual([{ features: { some: { id: 'svc-a' } } }]);
+  });
+
+  it('filters by the requested body color (design D5)', async () => {
+    prisma.carFindMany.mockResolvedValue([]);
+
+    await service.findFreeCar(2, [], 'чёрный');
+
+    const args = prisma.carFindMany.mock.calls[0][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(args.where.color).toBe('чёрный');
+    expect(args.where.seats).toEqual({ gte: 2 });
+  });
+
+  it('omits the color filter when no color is requested', async () => {
+    prisma.carFindMany.mockResolvedValue([]);
+
+    await service.findFreeCar(2, [], null);
+
+    const args = prisma.carFindMany.mock.calls[0][0] as {
+      where: Record<string, unknown>;
+    };
+    expect(args.where.color).toBeUndefined();
+  });
+
   it('skips busy cars and returns the first free candidate (best-fit order)', async () => {
     const smallFree = car({ id: 'car-small', seats: 2 });
     prisma.carFindMany.mockResolvedValueOnce([
@@ -82,5 +118,17 @@ describe('TaxiCarAssignmentService (design D11)', () => {
   it('returns null when there are no candidates at all', async () => {
     prisma.carFindMany.mockResolvedValue([]);
     expect(await service.findFreeCar(5, ['svc-a'])).toBeNull();
+  });
+
+  it('runs against the passed transaction client', async () => {
+    const tx = {
+      taxiCar: { findMany: vi.fn().mockResolvedValue([]) },
+      taxiOrder: { count: vi.fn().mockResolvedValue(0) },
+    };
+
+    await service.findFreeCar(2, [], null, tx as never);
+
+    expect(tx.taxiCar.findMany).toHaveBeenCalled();
+    expect(prisma.carFindMany).not.toHaveBeenCalled();
   });
 });

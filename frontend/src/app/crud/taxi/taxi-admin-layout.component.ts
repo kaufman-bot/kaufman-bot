@@ -9,15 +9,14 @@ interface SidebarItem {
 const SIDEBAR_ITEMS: SidebarItem[] = [
   { path: 'cities', label: 'Города' },
   { path: 'services', label: 'Услуги' },
-  { path: 'departure-slots', label: 'Слоты выезда' },
-  { path: 'passenger-options', label: 'Кол-во человек' },
+  { path: 'dynamic-steps', label: 'Шаги визарда' },
   { path: 'drivers', label: 'Водители' },
   { path: 'prices', label: 'Цены' },
   { path: 'orders', label: 'Заказы' },
 ];
 
 /**
- * Shell of the `/taxi` admin section (design D8): sidebar with the seven
+ * Shell of the `/taxi` admin section (design D8): sidebar with the six
  * child pages on the left, the child router outlet on the right. The section
  * itself is protected by `requireAdminGuard` in app.routes.ts.
  */

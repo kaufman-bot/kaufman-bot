@@ -12,10 +12,10 @@ import { ApiKeysService } from './crud/services/api-keys.service.js';
 import { ButtonPresetsService } from './crud/services/button-presets.service.js';
 import { TaxiCarsService } from './crud/services/taxi-cars.service.js';
 import { TaxiCitiesService } from './crud/services/taxi-cities.service.js';
-import { TaxiDepartureSlotsService } from './crud/services/taxi-departure-slots.service.js';
 import { TaxiDriversService } from './crud/services/taxi-drivers.service.js';
+import { TaxiDynamicOptionsService } from './crud/services/taxi-dynamic-options.service.js';
+import { TaxiDynamicStepsService } from './crud/services/taxi-dynamic-steps.service.js';
 import { TaxiExtraServicesService } from './crud/services/taxi-extra-services.service.js';
-import { TaxiPassengerOptionsService } from './crud/services/taxi-passenger-options.service.js';
 import { TaxiPriceMatrixService } from './crud/services/taxi-price-matrix.service.js';
 import { TelegramBotsService } from './crud/services/telegram-bots.service.js';
 import { UsersService } from './crud/services/users.service.js';
@@ -124,10 +124,10 @@ const isProd = process.env.NODE_ENV === 'production';
     TaxiCarAssignmentService,
     TaxiCarsService,
     TaxiCitiesService,
-    TaxiDepartureSlotsService,
     TaxiDriversService,
+    TaxiDynamicOptionsService,
+    TaxiDynamicStepsService,
     TaxiExtraServicesService,
-    TaxiPassengerOptionsService,
     TaxiOrdersService,
     TaxiPriceMatrixService,
     TaxiPricingService,

@@ -24,40 +24,43 @@ import { ApiErrorDto } from '../dto/error.dto.js';
 import {
   CreateTaxiCarRequestDto,
   CreateTaxiCityRequestDto,
-  CreateTaxiDepartureSlotRequestDto,
   CreateTaxiDriverRequestDto,
   CreateTaxiExtraServiceRequestDto,
-  CreateTaxiPassengerOptionRequestDto,
   TaxiCarDto,
   TaxiCarListDto,
   TaxiCityDto,
   TaxiCityListDto,
-  TaxiDepartureSlotDto,
-  TaxiDepartureSlotListDto,
   TaxiDriverDto,
   TaxiDriverListDto,
   TaxiExtraServiceDto,
   TaxiExtraServiceListDto,
-  TaxiPassengerOptionDto,
-  TaxiPassengerOptionListDto,
   UpdateTaxiCarRequestDto,
   UpdateTaxiCityRequestDto,
-  UpdateTaxiDepartureSlotRequestDto,
   UpdateTaxiDriverRequestDto,
   UpdateTaxiExtraServiceRequestDto,
-  UpdateTaxiPassengerOptionRequestDto,
 } from '../dto/taxi-catalog.dto.js';
+import {
+  CreateTaxiDynamicOptionRequestDto,
+  CreateTaxiDynamicStepRequestDto,
+  TaxiDynamicOptionDto,
+  TaxiDynamicOptionListDto,
+  TaxiDynamicStepDto,
+  TaxiDynamicStepListDto,
+  UpdateTaxiDynamicOptionRequestDto,
+  UpdateTaxiDynamicStepRequestDto,
+} from '../dto/taxi-dynamic-steps.dto.js';
 import { TaxiCarsService } from '../services/taxi-cars.service.js';
 import { TaxiCitiesService } from '../services/taxi-cities.service.js';
-import { TaxiDepartureSlotsService } from '../services/taxi-departure-slots.service.js';
 import { TaxiDriversService } from '../services/taxi-drivers.service.js';
+import { TaxiDynamicOptionsService } from '../services/taxi-dynamic-options.service.js';
+import { TaxiDynamicStepsService } from '../services/taxi-dynamic-steps.service.js';
 import { TaxiExtraServicesService } from '../services/taxi-extra-services.service.js';
-import { TaxiPassengerOptionsService } from '../services/taxi-passenger-options.service.js';
 
 /**
- * Admin CRUD over the taxi dictionaries. Every sub-resource requires the
- * admin guard envelope (AdminCrudApi); value validation happens in the
- * per-resource services on the generic CrudService stack (design D2/D3).
+ * Admin CRUD over the taxi dictionaries and the dynamic wizard steps. Every
+ * sub-resource requires the admin guard envelope (AdminCrudApi); value
+ * validation happens in the per-resource services on the generic CrudService
+ * stack (design D2/D3).
  */
 @ApiTags('taxi')
 @Controller('taxi')
@@ -66,8 +69,8 @@ export class TaxiCatalogController {
   constructor(
     private readonly cities: TaxiCitiesService,
     private readonly extraServices: TaxiExtraServicesService,
-    private readonly slots: TaxiDepartureSlotsService,
-    private readonly passengerOptions: TaxiPassengerOptionsService,
+    private readonly dynamicSteps: TaxiDynamicStepsService,
+    private readonly dynamicOptions: TaxiDynamicOptionsService,
     private readonly drivers: TaxiDriversService,
     private readonly cars: TaxiCarsService,
   ) {}
@@ -184,109 +187,134 @@ export class TaxiCatalogController {
     await this.extraServices.remove(id);
   }
 
-  /* ----------------------------- departure slots ----------------------------- */
+  /* ----------------------------- dynamic steps ----------------------------- */
 
-  @Get('departure-slots')
-  @ApiOperation({ summary: 'List departure slots ordered for the wizard step' })
-  @ApiOkResponse({ type: TaxiDepartureSlotListDto })
-  listDepartureSlots(): Promise<TaxiDepartureSlotListDto> {
-    return this.slots.list();
+  @Get('dynamic-steps')
+  @ApiOperation({
+    summary:
+      'List dynamic wizard steps with their options, ordered for the wizard',
+  })
+  @ApiOkResponse({ type: TaxiDynamicStepListDto })
+  listDynamicSteps(): Promise<TaxiDynamicStepListDto> {
+    return this.dynamicSteps.list();
   }
 
-  @Post('departure-slots')
-  @ApiOperation({ summary: 'Create a departure slot' })
-  @ApiCreatedResponse({ type: TaxiDepartureSlotDto })
+  @Post('dynamic-steps')
+  @ApiOperation({ summary: 'Create a dynamic wizard step' })
+  @ApiCreatedResponse({ type: TaxiDynamicStepDto })
   @ApiBadRequestResponse({
     type: ApiErrorDto,
-    description: 'time must be HH:MM (00:00..23:59)',
+    description: 'Empty title or carAttribute outside {null, color}',
   })
-  @ApiConflictResponse({
-    type: ApiErrorDto,
-    description: 'Departure time already exists',
-  })
-  createDepartureSlot(@Body() dto: CreateTaxiDepartureSlotRequestDto) {
-    return this.slots.create(dto);
+  createDynamicStep(@Body() dto: CreateTaxiDynamicStepRequestDto) {
+    return this.dynamicSteps.create(dto);
   }
 
-  @Patch('departure-slots/:id')
-  @ApiOperation({ summary: 'Update a departure slot' })
-  @ApiParam({ name: 'id', description: 'Slot id' })
-  @ApiOkResponse({ type: TaxiDepartureSlotDto })
+  @Patch('dynamic-steps/:id')
+  @ApiOperation({
+    summary: 'Update a dynamic wizard step (system steps stay editable)',
+  })
+  @ApiParam({ name: 'id', description: 'Step id' })
+  @ApiOkResponse({ type: TaxiDynamicStepDto })
   @ApiBadRequestResponse({
     type: ApiErrorDto,
-    description: 'Invalid time format',
+    description: 'Invalid field values',
   })
-  @ApiConflictResponse({
+  @ApiNotFoundResponse({
     type: ApiErrorDto,
-    description: 'Departure time already exists',
+    description: 'Dynamic step not found',
   })
-  @ApiNotFoundResponse({ type: ApiErrorDto, description: 'Slot not found' })
-  updateDepartureSlot(
+  updateDynamicStep(
     @Param('id') id: string,
-    @Body() dto: UpdateTaxiDepartureSlotRequestDto,
+    @Body() dto: UpdateTaxiDynamicStepRequestDto,
   ) {
-    return this.slots.update(id, dto);
+    return this.dynamicSteps.update(id, dto);
   }
 
-  @Delete('departure-slots/:id')
-  @ApiOperation({ summary: 'Delete a departure slot' })
-  @ApiParam({ name: 'id', description: 'Slot id' })
-  @ApiNoContentResponse({ description: 'Slot deleted' })
-  @ApiNotFoundResponse({ type: ApiErrorDto, description: 'Slot not found' })
+  @Delete('dynamic-steps/:id')
+  @ApiOperation({
+    summary:
+      'Delete a dynamic step together with its options; system steps are protected',
+  })
+  @ApiParam({ name: 'id', description: 'Step id' })
+  @ApiNoContentResponse({ description: 'Step deleted' })
+  @ApiConflictResponse({
+    type: ApiErrorDto,
+    description: 'System step cannot be deleted',
+  })
+  @ApiNotFoundResponse({
+    type: ApiErrorDto,
+    description: 'Dynamic step not found',
+  })
   @HttpCode(204)
-  async removeDepartureSlot(@Param('id') id: string): Promise<void> {
-    await this.slots.remove(id);
+  async removeDynamicStep(@Param('id') id: string): Promise<void> {
+    await this.dynamicSteps.remove(id);
   }
 
-  /* ---------------------------- passenger options ---------------------------- */
-
-  @Get('passenger-options')
-  @ApiOperation({ summary: 'List passenger-count options' })
-  @ApiOkResponse({ type: TaxiPassengerOptionListDto })
-  listPassengerOptions(): Promise<TaxiPassengerOptionListDto> {
-    return this.passengerOptions.list();
+  @Get('dynamic-steps/:id/options')
+  @ApiOperation({ summary: 'List options of one dynamic step' })
+  @ApiParam({ name: 'id', description: 'Step id' })
+  @ApiOkResponse({ type: TaxiDynamicOptionListDto })
+  @ApiNotFoundResponse({
+    type: ApiErrorDto,
+    description: 'Dynamic step not found',
+  })
+  listDynamicStepOptions(
+    @Param('id') id: string,
+  ): Promise<TaxiDynamicOptionListDto> {
+    return this.dynamicOptions.listByStep(id);
   }
 
-  @Post('passenger-options')
-  @ApiOperation({ summary: 'Create a passenger-count option' })
-  @ApiCreatedResponse({ type: TaxiPassengerOptionDto })
+  @Post('dynamic-steps/:id/options')
+  @ApiOperation({ summary: 'Add an option to a dynamic step' })
+  @ApiParam({ name: 'id', description: 'Step id' })
+  @ApiCreatedResponse({ type: TaxiDynamicOptionDto })
   @ApiBadRequestResponse({
     type: ApiErrorDto,
-    description: 'count must be a positive integer',
+    description:
+      'Empty label or missing/invalid value on the system PAX step option',
   })
-  @ApiConflictResponse({
+  @ApiNotFoundResponse({
     type: ApiErrorDto,
-    description: 'Passenger option already exists',
+    description: 'Dynamic step not found',
   })
-  createPassengerOption(@Body() dto: CreateTaxiPassengerOptionRequestDto) {
-    return this.passengerOptions.create(dto);
-  }
-
-  @Patch('passenger-options/:id')
-  @ApiOperation({ summary: 'Update a passenger-count option' })
-  @ApiParam({ name: 'id', description: 'Option id' })
-  @ApiOkResponse({ type: TaxiPassengerOptionDto })
-  @ApiBadRequestResponse({ type: ApiErrorDto, description: 'Invalid count' })
-  @ApiConflictResponse({
-    type: ApiErrorDto,
-    description: 'Passenger option already exists',
-  })
-  @ApiNotFoundResponse({ type: ApiErrorDto, description: 'Option not found' })
-  updatePassengerOption(
+  createDynamicStepOption(
     @Param('id') id: string,
-    @Body() dto: UpdateTaxiPassengerOptionRequestDto,
+    @Body() dto: CreateTaxiDynamicOptionRequestDto,
   ) {
-    return this.passengerOptions.update(id, dto);
+    return this.dynamicOptions.createForStep(id, dto);
   }
 
-  @Delete('passenger-options/:id')
-  @ApiOperation({ summary: 'Delete a passenger-count option' })
+  @Patch('dynamic-options/:id')
+  @ApiOperation({ summary: 'Update a dynamic step option' })
+  @ApiParam({ name: 'id', description: 'Option id' })
+  @ApiOkResponse({ type: TaxiDynamicOptionDto })
+  @ApiBadRequestResponse({
+    type: ApiErrorDto,
+    description: 'Invalid label or value',
+  })
+  @ApiNotFoundResponse({
+    type: ApiErrorDto,
+    description: 'Dynamic option not found',
+  })
+  updateDynamicOption(
+    @Param('id') id: string,
+    @Body() dto: UpdateTaxiDynamicOptionRequestDto,
+  ) {
+    return this.dynamicOptions.update(id, dto);
+  }
+
+  @Delete('dynamic-options/:id')
+  @ApiOperation({ summary: 'Delete a dynamic step option' })
   @ApiParam({ name: 'id', description: 'Option id' })
   @ApiNoContentResponse({ description: 'Option deleted' })
-  @ApiNotFoundResponse({ type: ApiErrorDto, description: 'Option not found' })
+  @ApiNotFoundResponse({
+    type: ApiErrorDto,
+    description: 'Dynamic option not found',
+  })
   @HttpCode(204)
-  async removePassengerOption(@Param('id') id: string): Promise<void> {
-    await this.passengerOptions.remove(id);
+  async removeDynamicOption(@Param('id') id: string): Promise<void> {
+    await this.dynamicOptions.remove(id);
   }
 
   /* -------------------------- drivers and their cars ------------------------- */

@@ -1,8 +1,8 @@
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { TaxiApiError } from '../../crud/sdk-error';
 import { TaxiOrdersComponent } from './orders.component';
 import type { TaxiOrderDto } from './taxi-orders.service';
-import { TaxiApiError } from '../../crud/sdk-error';
 import { TaxiOrdersService } from './taxi-orders.service';
 
 const seededOrders: TaxiOrderDto[] = [
@@ -15,6 +15,26 @@ const seededOrders: TaxiOrderDto[] = [
     toCityName: 'Тверь',
     departureSlotLabel: '08:00 — 09:00',
     passengerCount: 3,
+    dynamicChoices: [
+      {
+        stepId: 'ds-slot',
+        stepTitle: 'Время выезда',
+        optionId: 'opt-s1',
+        optionLabel: '08:00 — 09:00',
+      },
+      {
+        stepId: 'ds-pax',
+        stepTitle: 'Количество человек',
+        optionId: 'opt-p1',
+        optionLabel: '3',
+      },
+      {
+        stepId: 'ds-color',
+        stepTitle: 'Выбор цвета машины',
+        optionId: 'opt-c1',
+        optionLabel: 'чёрный',
+      },
+    ],
     services: [
       { id: 's1', name: 'Детское кресло', surcharge: 500 },
       { id: 's2', name: 'Перевозка лыж', surcharge: 300 },
@@ -39,6 +59,7 @@ const seededOrders: TaxiOrderDto[] = [
     toCityName: 'Тверь',
     departureSlotLabel: null,
     passengerCount: null,
+    dynamicChoices: [],
     services: [],
     priceBase: 2400,
     priceTotal: 2400,
@@ -95,11 +116,15 @@ describe('TaxiOrdersComponent', () => {
     expect(rows[0]).toContain('ann@example.com');
     expect(rows[0]).toContain('Москва → Тверь');
     expect(rows[0]).toContain('08:00 — 09:00');
+    expect(rows[0]).toContain('Время выезда: 08:00 — 09:00');
+    expect(rows[0]).toContain('Выбор цвета машины: чёрный');
     expect(rows[0]).toContain('Детское кресло, Перевозка лыж');
     expect(rows[0]).toContain('5700');
     expect(rows[0]).toContain('Toyota Alphard (А123ВС77), Иван Иванов');
     expect(rows[1]).toContain('boris@example.com');
     expect(rows[1]).toContain('Клин → Тверь');
+    // Заказ без ответов динамических шагов показывает прочерк.
+    expect(rows[1]).not.toContain('Время выезда');
     // Load without a status — дефолтный фильтр бэкенда (активные заказы).
     expect(serviceMock.loadOrders).toHaveBeenCalledWith();
     // Mock не эмулирует перезагрузку после смены фильтра, поэтому вызов один.

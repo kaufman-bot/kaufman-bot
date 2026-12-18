@@ -6,18 +6,25 @@ import type {
 } from './generated/client/types.gen.js';
 import { ActivityHelper } from './utils/activity-helper.js';
 import { messageOf, unwrap } from './utils/api-result.js';
+import {
+  loadDynamicSequence,
+  screenOfColorStep,
+  screenOfServices,
+  screenOfSystemKey,
+  totalScreens,
+} from './utils/taxi-dynamic-steps.js';
 
 /**
  * E2E over the taxi admin console APIs (running backend):
- *   - dictionaries: cities, extra services, departure slots, passenger
- *     options, drivers with nested cars (create → list → patch → delete,
- *     400/409 negatives);
+ *   - dictionaries: cities, extra services, dynamic wizard steps with
+ *     their options, drivers with nested cars (create → list → patch →
+ *     delete, 400 negatives, 409 on the protected system steps);
  *   - price matrix: one manual pair with symmetric reads, then auto-calc
  *     from the extreme-cities price with intermediate pair checks;
  *   - orders: an order submitted through the real wizard (chat API) is
- *     listed with its full snapshot (passenger, route, slot, services,
- *     prices, assigned car), moved through the status flow and hidden by
- *     the default filter once completed.
+ *     listed with its full snapshot (passenger, route, slot/pax/color
+ *     answers, services, prices, assigned car), moved through the status
+ *     flow and hidden by the default filter once completed.
  *
  * Fixture hygiene (skill `e2e-fixture-hygiene`): the seeded `admin` key is
  * only used for admin-side account calls (register / promote / remove);
@@ -56,7 +63,7 @@ describe('Taxi admin console (e2e, running backend)', () => {
   let adminAUserId = '';
   const createdCityIds: string[] = [];
   const createdServiceIds: string[] = [];
-  const createdSlotIds: string[] = [];
+  const createdStepIds: string[] = [];
   const createdOptionIds: string[] = [];
   const createdDriverIds: string[] = [];
 
@@ -136,18 +143,18 @@ describe('Taxi admin console (e2e, running backend)', () => {
       });
       expect([204, 404]).toContain(result.response?.status);
     }
-    for (const id of createdSlotIds) {
+    for (const id of createdOptionIds) {
       const result =
-        await adminA.sdk.taxiCatalogControllerRemoveDepartureSlotV1({
+        await adminA.sdk.taxiCatalogControllerRemoveDynamicOptionV1({
           path: { id },
         });
       expect([204, 404]).toContain(result.response?.status);
     }
-    for (const id of createdOptionIds) {
-      const result =
-        await adminA.sdk.taxiCatalogControllerRemovePassengerOptionV1({
-          path: { id },
-        });
+    // Steps cascade their options; tracked options go first anyway.
+    for (const id of createdStepIds) {
+      const result = await adminA.sdk.taxiCatalogControllerRemoveDynamicStepV1({
+        path: { id },
+      });
       expect([204, 404]).toContain(result.response?.status);
     }
     for (const id of createdCityIds) {
@@ -321,87 +328,188 @@ describe('Taxi admin console (e2e, running backend)', () => {
     expect(removed.response?.status).toBe(204);
   });
 
-  /* --------------------------- departure slots ------------------------------ */
+  /* ------------------------- dynamic wizard steps --------------------------- */
 
-  it('manages departure slots: unique time, invalid format', async () => {
-    // A sha-derived time outside the seeded 08:00/12:00/16:00/20:00 set, so
-    // an interrupted earlier run cannot collide with a fixed value.
-    const slotTime = slotTimeFromSha(admin.randomSha7);
+  it('manages dynamic steps: create, list, patch, delete with 400 negatives and system protection', async () => {
+    const title = `e2e-Комфорт-${admin.randomSha7}`;
     const created = unwrap(
-      await adminA.sdk.taxiCatalogControllerCreateDepartureSlotV1({
-        body: { time: slotTime },
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepV1({
+        body: { title },
       }),
-      'POST /taxi/departure-slots',
+      'POST /taxi/dynamic-steps',
     );
-    expect(created.time).toBe(slotTime);
-    createdSlotIds.push(created.id);
+    expect(created.title).toBe(title);
+    // Defaults: an active step without options stays out of the wizard
+    // sequence (a step with no active options is not passable), so creating
+    // it active cannot disturb concurrent wizard riders.
+    expect(created.isActive).toBe(true);
+    expect(created.carAttribute ?? null).toBeNull();
+    expect(created.systemKey ?? null).toBeNull();
+    expect(created.options).toEqual([]);
+    createdStepIds.push(created.id);
 
-    const duplicate =
-      await adminA.sdk.taxiCatalogControllerCreateDepartureSlotV1({
-        body: { time: slotTime },
+    const list = unwrap(
+      await adminA.sdk.taxiCatalogControllerListDynamicStepsV1({}),
+      'GET /taxi/dynamic-steps',
+    );
+    expect(list.steps.some((step) => step.id === created.id)).toBe(true);
+
+    const emptyTitle =
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepV1({
+        body: { title: '   ' },
       });
-    expect(duplicate.response?.status).toBe(409);
+    expect(emptyTitle.response?.status).toBe(400);
 
-    const invalid = await adminA.sdk.taxiCatalogControllerCreateDepartureSlotV1(
-      { body: { time: '25:00' } },
-    );
-    expect(invalid.response?.status).toBe(400);
+    const negativeOrder =
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepV1({
+        body: { title: `${title}-2`, sortOrder: -1 },
+      });
+    expect(negativeOrder.response?.status).toBe(400);
 
-    const updated = unwrap(
-      await adminA.sdk.taxiCatalogControllerUpdateDepartureSlotV1({
+    const badAttribute =
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepV1({
+        body: { title: `${title}-3`, carAttribute: BOGUS_ATTRIBUTE },
+      });
+    expect(badAttribute.response?.status).toBe(400);
+
+    const renamed = unwrap(
+      await adminA.sdk.taxiCatalogControllerUpdateDynamicStepV1({
         path: { id: created.id },
-        body: { time: '09:45' },
+        body: { title: `${title}-v2`, carAttribute: 'color', sortOrder: 5 },
       }),
-      'PATCH /taxi/departure-slots/:id',
+      'PATCH /taxi/dynamic-steps/:id',
     );
-    expect(updated.time).toBe('09:45');
+    expect(renamed.title).toBe(`${title}-v2`);
+    expect(renamed.carAttribute).toBe('color');
+    expect(renamed.sortOrder).toBe(5);
 
-    const removed = await adminA.sdk.taxiCatalogControllerRemoveDepartureSlotV1(
-      { path: { id: created.id } },
-    );
+    // System steps (the seeded SLOT/PAX pair) cannot be deleted (409) but
+    // stay editable — the protection keeps the wizard answerable.
+    const systemStep = list.steps.find((step) => step.systemKey === 'SLOT');
+    expect(systemStep).toBeDefined();
+    const blockedDelete =
+      await adminA.sdk.taxiCatalogControllerRemoveDynamicStepV1({
+        path: { id: systemStep!.id },
+      });
+    expect(blockedDelete.response?.status).toBe(409);
+    expect(messageOf(blockedDelete.error)).toMatch(/cannot be deleted/i);
+
+    const removed = await adminA.sdk.taxiCatalogControllerRemoveDynamicStepV1({
+      path: { id: created.id },
+    });
     expect(removed.response?.status).toBe(204);
+
+    const cleaned = unwrap(
+      await adminA.sdk.taxiCatalogControllerListDynamicStepsV1({}),
+      'GET /taxi/dynamic-steps (after delete)',
+    );
+    expect(cleaned.steps.some((step) => step.id === created.id)).toBe(false);
   });
 
-  /* --------------------------- passenger options ---------------------------- */
-
-  it('manages passenger options: positive counts only, duplicates conflict', async () => {
-    // Above the seeded 1..4 set; derived from the run's sha so an
-    // interrupted earlier run cannot collide with a fixed value.
-    const count = 6 + (Number.parseInt(admin.randomSha7.slice(0, 2), 16) % 4);
-    const created = unwrap(
-      await adminA.sdk.taxiCatalogControllerCreatePassengerOptionV1({
-        body: { count },
+  it('manages dynamic options: step-scoped creation and PAX value rules', async () => {
+    // The host step is created inactive and deleted here: the suite never
+    // leaves wizard-visible residue behind.
+    const host = unwrap(
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepV1({
+        body: { title: `e2e-Опции-${admin.randomSha7}`, isActive: false },
       }),
-      'POST /taxi/passenger-options',
+      'POST /taxi/dynamic-steps (options host)',
     );
-    expect(created.count).toBe(count);
+    createdStepIds.push(host.id);
+
+    const created = unwrap(
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepOptionV1({
+        path: { id: host.id },
+        body: { label: `Кресло-${admin.randomSha7}`, value: 3, sortOrder: 1 },
+      }),
+      'POST /taxi/dynamic-steps/:id/options',
+    );
+    expect(created.stepId).toBe(host.id);
+    // value is the machine field of the system PAX step: on a regular step
+    // it is ignored and stays null.
+    expect(created.value ?? null).toBeNull();
     createdOptionIds.push(created.id);
 
-    const duplicate =
-      await adminA.sdk.taxiCatalogControllerCreatePassengerOptionV1({
-        body: { count },
-      });
-    expect(duplicate.response?.status).toBe(409);
-
-    const zero = await adminA.sdk.taxiCatalogControllerCreatePassengerOptionV1({
-      body: { count: 0 },
-    });
-    expect(zero.response?.status).toBe(400);
-
-    const updated = unwrap(
-      await adminA.sdk.taxiCatalogControllerUpdatePassengerOptionV1({
-        path: { id: created.id },
-        body: { count: count + 1 },
+    const list = unwrap(
+      await adminA.sdk.taxiCatalogControllerListDynamicStepOptionsV1({
+        path: { id: host.id },
       }),
-      'PATCH /taxi/passenger-options/:id',
+      'GET /taxi/dynamic-steps/:id/options',
     );
-    expect(updated.count).toBe(count + 1);
+    expect(list.options.some((option) => option.id === created.id)).toBe(true);
 
-    const removed =
-      await adminA.sdk.taxiCatalogControllerRemovePassengerOptionV1({
+    const unknownStep =
+      await adminA.sdk.taxiCatalogControllerListDynamicStepOptionsV1({
+        path: { id: 'no-such-step' },
+      });
+    expect(unknownStep.response?.status).toBe(404);
+
+    const emptyLabel =
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepOptionV1({
+        path: { id: host.id },
+        body: { label: '  ' },
+      });
+    expect(emptyLabel.response?.status).toBe(400);
+
+    // The system PAX step demands a positive machine value — the passenger
+    // count the car assignment matches against.
+    const steps = unwrap(
+      await adminA.sdk.taxiCatalogControllerListDynamicStepsV1({}),
+      'GET /taxi/dynamic-steps (pax)',
+    );
+    const paxStep = steps.steps.find((step) => step.systemKey === 'PAX');
+    expect(paxStep).toBeDefined();
+
+    const noValue =
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepOptionV1({
+        path: { id: paxStep!.id },
+        body: { label: 'Пятеро' },
+      });
+    expect(noValue.response?.status).toBe(400);
+
+    const zeroValue =
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepOptionV1({
+        path: { id: paxStep!.id },
+        body: { label: 'Ноль', value: 0 },
+      });
+    expect(zeroValue.response?.status).toBe(400);
+
+    const paxOption = unwrap(
+      await adminA.sdk.taxiCatalogControllerCreateDynamicStepOptionV1({
+        path: { id: paxStep!.id },
+        body: { label: 'Пятеро', value: 5 },
+      }),
+      'POST /taxi/dynamic-steps/:id/options (pax)',
+    );
+    expect(paxOption.value).toBe(5);
+    createdOptionIds.push(paxOption.id);
+
+    const relabeled = unwrap(
+      await adminA.sdk.taxiCatalogControllerUpdateDynamicOptionV1({
+        path: { id: paxOption.id },
+        body: { label: 'Пятеро взрослых' },
+      }),
+      'PATCH /taxi/dynamic-options/:id',
+    );
+    expect(relabeled.label).toBe('Пятеро взрослых');
+
+    const removedPax =
+      await adminA.sdk.taxiCatalogControllerRemoveDynamicOptionV1({
+        path: { id: paxOption.id },
+      });
+    expect(removedPax.response?.status).toBe(204);
+
+    const removedOwn =
+      await adminA.sdk.taxiCatalogControllerRemoveDynamicOptionV1({
         path: { id: created.id },
       });
-    expect(removed.response?.status).toBe(204);
+    expect(removedOwn.response?.status).toBe(204);
+
+    const removedHost =
+      await adminA.sdk.taxiCatalogControllerRemoveDynamicStepV1({
+        path: { id: host.id },
+      });
+    expect(removedHost.response?.status).toBe(204);
   });
 
   /* ------------------------- drivers with their cars ------------------------ */
@@ -800,37 +908,52 @@ describe('Taxi admin console (e2e, running backend)', () => {
 
   /**
    * Drives one rider through the whole wizard and returns the final BOT
-   * reply ("Order #... submitted!"). Every intermediate step is asserted
-   * so a broken flow fails close to its cause.
+   * reply ("Order #... submitted!"). The dynamic answers are pressed via
+   * `taxi:opt:` and every intermediate screen is asserted so a broken flow
+   * fails close to its cause; the «Step N/M» numbers come from the live
+   * sequence, not hardcoded (any admin-added step shifts them).
    */
   const submitOrder = async (fx: {
     fromCityId: string;
     toCityId: string;
-    slotId: string;
+    slotOptionId: string;
+    paxOptionId: string;
+    colorOptionId: string;
     serviceId: string;
-    passengerOptionId: string;
   }): Promise<ChatMessageDto> => {
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
+    const slotNo = screenOfSystemKey(seq, 'SLOT');
+    const paxNo = screenOfSystemKey(seq, 'PAX');
+    const colorNo = screenOfColorStep(seq);
+    expect(slotNo).toBeGreaterThan(2);
+    expect(paxNo).toBeGreaterThan(2);
+    expect(colorNo).toBeGreaterThan(2);
+
     let reply = await wizardStep(null, () => sendText('/taxi'));
-    expect(reply.content).toContain('Step 1/6');
+    expect(reply.content).toContain(`Step 1/${total}`);
 
     // Every selection goes through the page walker: dictionaries longer
     // than one page hide later options behind «Далее» (design D4).
     reply = await pressViaPages(reply, `taxi:from:${fx.fromCityId}`);
-    expect(reply.content).toContain('Step 2/6');
+    expect(reply.content).toContain(`Step 2/${total}`);
 
     reply = await pressViaPages(reply, `taxi:to:${fx.toCityId}`);
-    expect(reply.content).toContain('Step 3/6');
+    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
 
-    reply = await pressViaPages(reply, `taxi:slot:${fx.slotId}`);
-    expect(reply.content).toContain('Step 4/6');
+    reply = await pressViaPages(reply, `taxi:opt:${fx.slotOptionId}`);
+    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
 
-    reply = await pressViaPages(reply, `taxi:pax:${fx.passengerOptionId}`);
-    expect(reply.content).toContain('Step 5/6');
+    reply = await pressViaPages(reply, `taxi:opt:${fx.paxOptionId}`);
+    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
+
+    reply = await pressViaPages(reply, `taxi:opt:${fx.colorOptionId}`);
+    expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
 
     // The fixture service may live on a later page; the toggle re-renders
     // that page with the ✓ marker (its payload carries the current page).
     reply = await pressViaPages(reply, `taxi:svc:${fx.serviceId}`);
-    expect(reply.content).toContain('Step 5/6');
+    expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
     const marked = await findButtonAcrossPages(
       reply,
       `taxi:svc:${fx.serviceId}`,
@@ -838,7 +961,7 @@ describe('Taxi admin console (e2e, running backend)', () => {
     expect(marked.button.title.startsWith('✓ ')).toBe(true);
 
     reply = await wizardStep(marked.reply, () => press('taxi:done'));
-    expect(reply.content).toContain('Step 6/6');
+    expect(reply.content).toContain(`Step ${total}/${total}`);
     expect(buttonOf(reply, 'taxi:confirm')).toBeDefined();
 
     return wizardStep(reply, () => press('taxi:confirm'));
@@ -858,15 +981,6 @@ describe('Taxi admin console (e2e, running backend)', () => {
       'POST /taxi/services (wizard)',
     );
     createdServiceIds.push(service.id);
-
-    const wizardSlotTime = slotTimeFromSha(admin.randomSha7);
-    const slot = unwrap(
-      await adminA.sdk.taxiCatalogControllerCreateDepartureSlotV1({
-        body: { time: wizardSlotTime },
-      }),
-      'POST /taxi/departure-slots (wizard)',
-    );
-    createdSlotIds.push(slot.id);
 
     const driver = unwrap(
       await adminA.sdk.taxiCatalogControllerCreateDriverV1({
@@ -902,21 +1016,34 @@ describe('Taxi admin console (e2e, running backend)', () => {
       'PUT /taxi/price-matrix (wizard route)',
     );
 
-    // The wizard's passenger step: seeded option "2 passengers" (read-only).
-    const options = unwrap(
-      await adminA.sdk.taxiCatalogControllerListPassengerOptionsV1({}),
-      'GET /taxi/passenger-options',
+    // The wizard's dynamic answers: seeded SLOT/PAX/color options
+    // (read-only) resolved through the live sequence.
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const slotStep = seq.find((item) => item.step.systemKey === 'SLOT');
+    expect(slotStep).toBeDefined();
+    const slotOption = slotStep!.options.find(
+      (option) => option.label === '16:00',
     );
-    const twoPassengers = options.options.find((option) => option.count === 2);
-    expect(twoPassengers).toBeDefined();
+    expect(slotOption).toBeDefined();
+    const paxStep = seq.find((item) => item.step.systemKey === 'PAX');
+    expect(paxStep).toBeDefined();
+    const paxOption = paxStep!.options.find((option) => option.value === 2);
+    expect(paxOption).toBeDefined();
+    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    expect(colorStep).toBeDefined();
+    const colorOption = colorStep!.options.find(
+      (option) => option.label === 'белый',
+    );
+    expect(colorOption).toBeDefined();
 
     const riderOneEmail = await registerRider('taxi-order-one');
     const reply = await submitOrder({
       fromCityId: cityA.id,
       toCityId: cityB.id,
-      slotId: slot.id,
+      slotOptionId: slotOption!.id,
+      paxOptionId: paxOption!.id,
+      colorOptionId: colorOption!.id,
       serviceId: service.id,
-      passengerOptionId: twoPassengers!.id,
     });
     // Order ids are cuids, so the shortened suffix is base36.
     expect(reply.content).toMatch(/Order #[0-9A-Z]{6} submitted!/);
@@ -936,8 +1063,30 @@ describe('Taxi admin console (e2e, running backend)', () => {
     expect(order!.status).toBe('NEW');
     expect(order!.fromCityName).toBe(cityA.name);
     expect(order!.toCityName).toBe(cityB.name);
-    expect(order!.departureSlotLabel).toBe(wizardSlotTime);
+    expect(order!.departureSlotLabel).toBe(slotOption!.label);
     expect(order!.passengerCount).toBe(2);
+    // The dynamic answers are snapshotted with their step titles — the
+    // admin list renders them as «title: label» rows.
+    expect(order!.dynamicChoices).toEqual([
+      {
+        stepId: slotStep!.step.id,
+        stepTitle: slotStep!.step.title,
+        optionId: slotOption!.id,
+        optionLabel: slotOption!.label,
+      },
+      {
+        stepId: paxStep!.step.id,
+        stepTitle: paxStep!.step.title,
+        optionId: paxOption!.id,
+        optionLabel: paxOption!.label,
+      },
+      {
+        stepId: colorStep!.step.id,
+        stepTitle: colorStep!.step.title,
+        optionId: colorOption!.id,
+        optionLabel: colorOption!.label,
+      },
+    ]);
     expect(order!.services).toEqual([
       { id: service.id, name: service.name, surcharge: 150 },
     ]);
@@ -1020,9 +1169,10 @@ describe('Taxi admin console (e2e, running backend)', () => {
     await submitOrder({
       fromCityId: cityA.id,
       toCityId: cityB.id,
-      slotId: slot.id,
+      slotOptionId: slotOption!.id,
+      paxOptionId: paxOption!.id,
+      colorOptionId: colorOption!.id,
       serviceId: service.id,
-      passengerOptionId: twoPassengers!.id,
     });
     const afterSecond = unwrap(
       await adminA.sdk.taxiOrdersControllerListV1({}),
@@ -1055,8 +1205,9 @@ describe('Taxi admin console (e2e, running backend)', () => {
 
     // A stopped wizard leaves a DRAFT that is invisible to the admin list.
     const riderThreeEmail = await registerRider('taxi-draft');
+    const draftTotal = totalScreens(await loadDynamicSequence(adminA.sdk));
     const draftReply = await wizardStep(null, () => sendText('/taxi'));
-    expect(draftReply.content).toContain('Step 1/6');
+    expect(draftReply.content).toContain(`Step 1/${draftTotal}`);
 
     const withDraft = unwrap(
       await adminA.sdk.taxiOrdersControllerListV1({}),
@@ -1074,13 +1225,6 @@ describe('Taxi admin console (e2e, running backend)', () => {
   }, 30_000);
 });
 
-/** Deterministic HH:MM outside the seeded 08:00/12:00/16:00/20:00 set. */
-function slotTimeFromSha(sha: string): string {
-  const hour = Number.parseInt(sha.slice(0, 2), 16) % 24;
-  const minute = Number.parseInt(sha.slice(2, 4), 16) % 60;
-  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-}
-
 /**
  * Status values the API contract forbids, used by the negative 400
  * scenarios: the generated SDK types the field strictly, but the service
@@ -1088,6 +1232,8 @@ function slotTimeFromSha(sha: string): string {
  */
 const BOGUS_STATUS = 'BOGUS' as unknown as 'NEW';
 const DRAFT_STATUS = 'DRAFT' as unknown as 'NEW';
+/** carAttribute value the API contract forbids (only null/'color' pass). */
+const BOGUS_ATTRIBUTE = 'leather' as unknown as 'color';
 
 /** Normalized pair price from the matrix or undefined when unset. */
 function pairPriceOf(

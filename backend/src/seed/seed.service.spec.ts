@@ -10,12 +10,7 @@ const makePrismaMock = () => {
 
   // Taxi dictionary delegates: every table starts empty so the taxi seed
   // runs createMany on each; individual tests override count() per table.
-  const taxiTables = [
-    'taxiCity',
-    'taxiExtraService',
-    'taxiDepartureSlot',
-    'taxiPassengerOption',
-  ] as const;
+  const taxiTables = ['taxiCity', 'taxiExtraService'] as const;
   const taxiCounts = Object.fromEntries(
     taxiTables.map((t) => [t, vi.fn().mockResolvedValue(0)]),
   );
@@ -23,10 +18,20 @@ const makePrismaMock = () => {
     taxiTables.map((t) => [t, vi.fn().mockResolvedValue({ count: 1 })]),
   );
 
+  // Dynamic steps: created via nested `create` calls in one transaction.
+  const dynamicStepCount = vi.fn().mockResolvedValue(0);
+  const dynamicStepCreate = vi.fn().mockResolvedValue({});
+  const transaction = vi.fn((ops: Promise<unknown>[]) => Promise.all(ops));
+
   return {
     instance: {
       user: { upsert: userUpsert },
       apiKey: { upsert: apiKeyUpsert },
+      $transaction: transaction,
+      taxiDynamicStep: {
+        count: dynamicStepCount,
+        create: dynamicStepCreate,
+      },
       ...Object.fromEntries(
         taxiTables.map((t) => [
           t,
@@ -38,6 +43,9 @@ const makePrismaMock = () => {
     apiKeyUpsert,
     taxiCounts,
     taxiCreateMany,
+    dynamicStepCount,
+    dynamicStepCreate,
+    transaction,
   };
 };
 
@@ -205,7 +213,7 @@ describe('SeedService.seedTaxiDictionaries (via onApplicationBootstrap)', () => 
     delete process.env['ADMIN_API_KEY'];
   });
 
-  it('should seed all four taxi dictionaries when every table is empty', async () => {
+  it('should seed both taxi dictionaries when every table is empty', async () => {
     const prisma = makePrismaMock();
     const service = new SeedService(prisma.instance as never);
 
@@ -238,19 +246,6 @@ describe('SeedService.seedTaxiDictionaries (via onApplicationBootstrap)', () => 
       'Кондиционер',
       'Музыка в салоне',
     ]);
-
-    const slots = prisma.taxiCreateMany.taxiDepartureSlot.mock.calls[0][0]
-      .data as Array<{ time: string }>;
-    expect(slots.map((s) => s.time)).toEqual([
-      '08:00',
-      '12:00',
-      '16:00',
-      '20:00',
-    ]);
-
-    const passengers = prisma.taxiCreateMany.taxiPassengerOption.mock
-      .calls[0][0].data as Array<{ count: number }>;
-    expect(passengers.map((p) => p.count)).toEqual([1, 2, 3, 4]);
   });
 
   it('should not overwrite non-empty dictionaries on repeated runs', async () => {
@@ -258,19 +253,12 @@ describe('SeedService.seedTaxiDictionaries (via onApplicationBootstrap)', () => 
     // Admin already has data in every dictionary.
     prisma.taxiCounts.taxiCity.mockResolvedValue(7);
     prisma.taxiCounts.taxiExtraService.mockResolvedValue(9);
-    prisma.taxiCounts.taxiDepartureSlot.mockResolvedValue(4);
-    prisma.taxiCounts.taxiPassengerOption.mockResolvedValue(4);
     const service = new SeedService(prisma.instance as never);
 
     await service.onApplicationBootstrap();
     await service.onApplicationBootstrap();
 
-    for (const table of [
-      'taxiCity',
-      'taxiExtraService',
-      'taxiDepartureSlot',
-      'taxiPassengerOption',
-    ] as const) {
+    for (const table of ['taxiCity', 'taxiExtraService'] as const) {
       expect(prisma.taxiCreateMany[table]).not.toHaveBeenCalled();
     }
   });
@@ -280,15 +268,79 @@ describe('SeedService.seedTaxiDictionaries (via onApplicationBootstrap)', () => 
     // Partially modified: only the services table is still empty.
     prisma.taxiCounts.taxiCity.mockResolvedValue(5);
     prisma.taxiCounts.taxiExtraService.mockResolvedValue(0);
-    prisma.taxiCounts.taxiDepartureSlot.mockResolvedValue(4);
-    prisma.taxiCounts.taxiPassengerOption.mockResolvedValue(2);
     const service = new SeedService(prisma.instance as never);
 
     await service.onApplicationBootstrap();
 
     expect(prisma.taxiCreateMany.taxiExtraService).toHaveBeenCalledTimes(1);
     expect(prisma.taxiCreateMany.taxiCity).not.toHaveBeenCalled();
-    expect(prisma.taxiCreateMany.taxiDepartureSlot).not.toHaveBeenCalled();
-    expect(prisma.taxiCreateMany.taxiPassengerOption).not.toHaveBeenCalled();
+  });
+
+  it('should seed system dynamic steps and the example color step when the table is empty', async () => {
+    const prisma = makePrismaMock();
+    const service = new SeedService(prisma.instance as never);
+
+    await service.onApplicationBootstrap();
+
+    expect(prisma.transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.dynamicStepCreate).toHaveBeenCalledTimes(3);
+
+    const created = prisma.dynamicStepCreate.mock.calls.map(
+      ([arg]) => (arg as { data: { title: string } }).data,
+    );
+    const slot = created[0] as {
+      title: string;
+      systemKey?: string;
+      sortOrder: number;
+      options?: { create: Array<{ label: string }> };
+    };
+    expect(slot.title).toBe('Время выезда');
+    expect(slot.systemKey).toBe('SLOT');
+    expect(slot.sortOrder).toBe(10);
+    expect(slot.options?.create.map((o) => o.label)).toEqual([
+      '08:00',
+      '12:00',
+      '16:00',
+      '20:00',
+    ]);
+
+    const pax = created[1] as {
+      title: string;
+      systemKey?: string;
+      options?: { create: Array<{ label: string; value: number }> };
+    };
+    expect(pax.title).toBe('Количество человек');
+    expect(pax.systemKey).toBe('PAX');
+    expect(pax.options?.create.map((o) => [o.label, o.value])).toEqual([
+      ['1', 1],
+      ['2', 2],
+      ['3', 3],
+      ['4', 4],
+    ]);
+
+    const color = created[2] as {
+      title: string;
+      carAttribute?: string;
+      options?: { create: Array<{ label: string }> };
+    };
+    expect(color.title).toBe('Выбор цвета машины');
+    expect(color.carAttribute).toBe('color');
+    expect(color.options?.create.map((o) => o.label)).toEqual([
+      'белый',
+      'чёрный',
+      'серебристый',
+    ]);
+  });
+
+  it('should not reseed dynamic steps on a migrated (non-empty) table', async () => {
+    const prisma = makePrismaMock();
+    prisma.dynamicStepCount.mockResolvedValue(3);
+    const service = new SeedService(prisma.instance as never);
+
+    await service.onApplicationBootstrap();
+    await service.onApplicationBootstrap();
+
+    expect(prisma.dynamicStepCreate).not.toHaveBeenCalled();
+    expect(prisma.transaction).not.toHaveBeenCalled();
   });
 });

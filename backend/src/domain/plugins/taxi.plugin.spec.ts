@@ -1,3 +1,11 @@
+/**
+ * Unit tests of the taxi-order wizard over the dynamic-steps engine
+ * (design D2-D5): the cursor is a string `draftStep` key, the active
+ * sequence is computed from the admin-edited dynamic steps on every
+ * render, and the answers live in the draft's `dynamicChoices` JSON with
+ * the legacy passenger/slot mirrors re-derived from it.
+ */
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { User } from '../../generated/prisma/client.js';
 import { TaxiPlugin } from './taxi.plugin.js';
@@ -5,11 +13,10 @@ import { TaxiPlugin } from './taxi.plugin.js';
 const makePrismaMock = () => {
   const cityFindMany = vi.fn().mockResolvedValue([]);
   const cityFindUnique = vi.fn();
-  const slotFindMany = vi.fn().mockResolvedValue([]);
-  const slotFindUnique = vi.fn();
-  const slotFindFirst = vi.fn();
+  const stepFindMany = vi.fn().mockResolvedValue([]);
+  const stepFindUnique = vi.fn();
+  const optionFindUnique = vi.fn();
   const optionFindMany = vi.fn().mockResolvedValue([]);
-  const optionFindFirst = vi.fn();
   const serviceFindMany = vi.fn().mockResolvedValue([]);
   const serviceFindFirst = vi.fn();
   const orderFindFirst = vi.fn();
@@ -26,14 +33,10 @@ const makePrismaMock = () => {
 
   Object.assign(instance, {
     taxiCity: { findMany: cityFindMany, findUnique: cityFindUnique },
-    taxiDepartureSlot: {
-      findMany: slotFindMany,
-      findUnique: slotFindUnique,
-      findFirst: slotFindFirst,
-    },
-    taxiPassengerOption: {
+    taxiDynamicStep: { findMany: stepFindMany, findUnique: stepFindUnique },
+    taxiDynamicOption: {
+      findUnique: optionFindUnique,
       findMany: optionFindMany,
-      findFirst: optionFindFirst,
     },
     taxiExtraService: {
       findMany: serviceFindMany,
@@ -52,11 +55,10 @@ const makePrismaMock = () => {
     instance,
     cityFindMany,
     cityFindUnique,
-    slotFindMany,
-    slotFindUnique,
-    slotFindFirst,
+    stepFindMany,
+    stepFindUnique,
+    optionFindUnique,
     optionFindMany,
-    optionFindFirst,
     serviceFindMany,
     serviceFindFirst,
     orderFindFirst,
@@ -73,15 +75,108 @@ const CITIES = [
   { id: 'c-spb', name: 'Санкт-Петербург', distanceKm: 700, isActive: true },
 ];
 
-const SLOTS = [
-  { id: 's-8', time: '08:00', isActive: true, sortOrder: 0 },
-  { id: 's-12', time: '12:00', isActive: true, sortOrder: 1 },
-];
+type FixtureOption = {
+  id: string;
+  label: string;
+  value: number | null;
+  isActive: boolean;
+  sortOrder: number;
+  stepId: string;
+};
 
-const OPTIONS = [
-  { id: 'o-1', count: 1, isActive: true, sortOrder: 0 },
-  { id: 'o-2', count: 2, isActive: true, sortOrder: 1 },
-];
+type FixtureStep = {
+  id: string;
+  title: string;
+  systemKey: 'SLOT' | 'PAX' | null;
+  carAttribute: 'color' | null;
+  isActive: boolean;
+  sortOrder: number;
+  options: FixtureOption[];
+};
+
+const STEP_SLOT: FixtureStep = {
+  id: 'step-slot',
+  title: 'Время выезда',
+  systemKey: 'SLOT',
+  carAttribute: null,
+  isActive: true,
+  sortOrder: 10,
+  options: [
+    {
+      id: 'slot-8',
+      label: '08:00',
+      value: null,
+      isActive: true,
+      sortOrder: 0,
+      stepId: 'step-slot',
+    },
+    {
+      id: 'slot-12',
+      label: '12:00',
+      value: null,
+      isActive: true,
+      sortOrder: 1,
+      stepId: 'step-slot',
+    },
+  ],
+};
+
+const STEP_PAX: FixtureStep = {
+  id: 'step-pax',
+  title: 'Количество человек',
+  systemKey: 'PAX',
+  carAttribute: null,
+  isActive: true,
+  sortOrder: 20,
+  options: [
+    {
+      id: 'pax-1',
+      label: '1',
+      value: 1,
+      isActive: true,
+      sortOrder: 0,
+      stepId: 'step-pax',
+    },
+    {
+      id: 'pax-2',
+      label: '2',
+      value: 2,
+      isActive: true,
+      sortOrder: 1,
+      stepId: 'step-pax',
+    },
+  ],
+};
+
+const STEP_COLOR: FixtureStep = {
+  id: 'step-color',
+  title: 'Выбор цвета машины',
+  systemKey: null,
+  carAttribute: 'color',
+  isActive: true,
+  sortOrder: 30,
+  options: [
+    {
+      id: 'color-white',
+      label: 'белый',
+      value: null,
+      isActive: true,
+      sortOrder: 0,
+      stepId: 'step-color',
+    },
+    {
+      id: 'color-black',
+      label: 'чёрный',
+      value: null,
+      isActive: true,
+      sortOrder: 1,
+      stepId: 'step-color',
+    },
+  ],
+};
+
+/** Default admin catalog: all three steps active, in sortOrder order. */
+const DYN_STEPS = [STEP_SLOT, STEP_PAX, STEP_COLOR];
 
 const SERVICES = [
   {
@@ -102,16 +197,37 @@ const SERVICES = [
   },
 ];
 
+const optionRow = (stepId: string, optionId: string) => {
+  const step = DYN_STEPS.find((s) => s.id === stepId) as FixtureStep;
+  const option = step.options.find((o) => o.id === optionId) as FixtureOption;
+  return { ...option, step };
+};
+
+/** A dynamic-choice entry as stored in the draft's `dynamicChoices`. */
+const choice = (stepId: string, optionId: string) => {
+  const row = optionRow(stepId, optionId);
+  return {
+    stepId,
+    stepTitle: row.step.title,
+    optionId,
+    optionLabel: row.label,
+  };
+};
+
+const ALL_OPTIONS = DYN_STEPS.flatMap((step) =>
+  step.options.map((option) => ({ ...option, step })),
+);
+
 const draftRow = (over: Record<string, unknown> = {}) => ({
   id: 'ord-draft',
   userId: 'user-1',
   status: 'DRAFT',
-  draftStep: 1,
+  draftStep: 'from',
+  dynamicChoices: [] as unknown[],
   passengerCount: null,
-  serviceIds: [],
+  serviceIds: [] as string[],
   fromCityId: null,
   toCityId: null,
-  departureSlotId: null,
   fromCityName: null,
   toCityName: null,
   departureSlotLabel: null,
@@ -123,6 +239,23 @@ const draftRow = (over: Record<string, unknown> = {}) => ({
   createdAt: new Date(),
   ...over,
 });
+
+/** Draft parked at the confirmation step with every dynamic answer given. */
+const confirmDraft = (over: Record<string, unknown> = {}) =>
+  draftRow({
+    draftStep: 'confirm',
+    fromCityId: 'c-msk',
+    toCityId: 'c-spb',
+    serviceIds: ['svc-seat'],
+    passengerCount: 2,
+    departureSlotLabel: '12:00',
+    dynamicChoices: [
+      choice('step-slot', 'slot-12'),
+      choice('step-pax', 'pax-2'),
+      choice('step-color', 'color-black'),
+    ],
+    ...over,
+  });
 
 const userRow = (language: string): User =>
   ({ id: 'user-1', email: 'u@example.com', language }) as User;
@@ -149,16 +282,25 @@ describe('TaxiPlugin', () => {
       assignment as never,
     );
     prisma.cityFindMany.mockResolvedValue(CITIES);
-    prisma.slotFindMany.mockResolvedValue(SLOTS);
-    prisma.optionFindMany.mockResolvedValue(OPTIONS);
+    prisma.stepFindMany.mockResolvedValue(DYN_STEPS);
+    // Respect the where-clause the way the DB would: choiceWrites narrows
+    // by ids, liveChoices also by isActive.
+    prisma.optionFindMany.mockImplementation(
+      async (args?: {
+        where?: { id?: { in?: string[] }; isActive?: boolean };
+      }) => {
+        const ids = args?.where?.id?.in;
+        return ALL_OPTIONS.filter(
+          (option) =>
+            (!ids || ids.includes(option.id)) &&
+            (args?.where?.isActive === undefined || option.isActive),
+        );
+      },
+    );
     prisma.serviceFindMany.mockResolvedValue(SERVICES);
-    prisma.slotFindFirst.mockResolvedValue(SLOTS[0]);
-    prisma.optionFindFirst.mockResolvedValue(OPTIONS[0]);
     prisma.serviceFindFirst.mockResolvedValue(SERVICES[0]);
     // Safe default: any state transition renders the next step.
-    prisma.orderUpdate.mockResolvedValue(
-      draftRow({ draftStep: 2, fromCityId: 'c-msk' }),
-    );
+    prisma.orderUpdate.mockResolvedValue(draftRow({ draftStep: 'to' }));
   });
 
   /* ------------------------------ canHandle -------------------------------- */
@@ -171,6 +313,7 @@ describe('TaxiPlugin', () => {
       expect(plugin.canHandle('/taxi:extra', 'TEXT')).toBe(false);
       expect(plugin.canHandle('taxi:done', 'BUTTON')).toBe(true);
       expect(plugin.canHandle('taxi:from:c1', 'BUTTON')).toBe(true);
+      expect(plugin.canHandle('taxi:opt:o-1', 'BUTTON')).toBe(true);
       expect(plugin.canHandle('settings:language:en', 'BUTTON')).toBe(false);
       expect(plugin.canHandle('confirm:order:1', 'BUTTON')).toBe(false);
     });
@@ -196,7 +339,7 @@ describe('TaxiPlugin', () => {
         buttons: Array<{ title: string; callbackData: string }>;
       };
 
-      expect(reply.text).toBe('Шаг 1/6: Откуда едем?');
+      expect(reply.text).toBe('Шаг 1/7: Откуда едем?');
       expect(reply.buttons.map((b) => b.title)).toEqual([
         'Москва',
         'Тверь',
@@ -209,7 +352,8 @@ describe('TaxiPlugin', () => {
           data: expect.objectContaining({
             userId: 'user-1',
             status: 'DRAFT',
-            draftStep: 1,
+            draftStep: 'from',
+            serviceIds: [],
           }),
         }),
       );
@@ -230,10 +374,15 @@ describe('TaxiPlugin', () => {
       expect(prisma.orderCreate).not.toHaveBeenCalled();
     });
 
-    it('resumes an existing draft from its current step', async () => {
+    it('resumes mid-wizard on a dynamic step and renders its admin title', async () => {
       prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 2, fromCityId: 'c-msk' }),
+        draftRow({
+          draftStep: 'dyn:step-slot',
+          fromCityId: 'c-msk',
+          toCityId: 'c-tvr',
+        }),
       );
+      prisma.stepFindUnique.mockResolvedValue(STEP_SLOT);
 
       const reply = (await plugin.handle({
         user: ruUser(),
@@ -244,24 +393,82 @@ describe('TaxiPlugin', () => {
         buttons: Array<{ title: string; callbackData: string }>;
       };
 
-      expect(reply.text).toBe('Шаг 2/6: Куда едем?');
-      // The saved departure is excluded; no new draft is created.
-      expect(
-        reply.buttons
-          .map((b) => b.callbackData)
-          .filter((p) => p.startsWith('taxi:to:')),
-      ).toEqual(['taxi:to:c-tvr', 'taxi:to:c-spb']);
+      expect(reply.text).toBe('Шаг 3/7: Время выезда');
+      expect(reply.buttons.map((b) => b.callbackData)).toEqual([
+        'taxi:opt:slot-8',
+        'taxi:opt:slot-12',
+        'taxi:back',
+        'taxi:cancel',
+      ]);
       expect(prisma.orderCreate).not.toHaveBeenCalled();
+      expect(prisma.orderUpdate).not.toHaveBeenCalled();
+    });
+
+    it('re-anchors a removed-step cursor to the first unanswered step', async () => {
+      // The slot step was deactivated mid-flight; the slot answer stays.
+      prisma.stepFindMany.mockResolvedValue([STEP_PAX, STEP_COLOR]);
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({
+          draftStep: 'dyn:step-slot',
+          departureSlotLabel: '12:00',
+          dynamicChoices: [choice('step-slot', 'slot-12')],
+        }),
+      );
+      prisma.orderUpdate.mockResolvedValue(
+        draftRow({ draftStep: 'dyn:step-pax' }),
+      );
+      prisma.stepFindUnique.mockResolvedValue(STEP_PAX);
+
+      const reply = (await plugin.handle({
+        user: ruUser(),
+        content: '/taxi',
+        kind: 'TEXT',
+      })) as { text: string };
+
+      expect(reply.text).toBe('Шаг 3/6: Количество человек');
+      expect(prisma.orderUpdate).toHaveBeenCalledWith({
+        where: { id: 'ord-draft' },
+        data: { draftStep: 'dyn:step-pax' },
+      });
+    });
+
+    it('lands on services when every remaining dynamic step is answered', async () => {
+      prisma.stepFindMany.mockResolvedValue([STEP_PAX, STEP_COLOR]);
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({
+          draftStep: 'dyn:step-slot',
+          passengerCount: 2,
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+            choice('step-color', 'color-black'),
+          ],
+        }),
+      );
+      prisma.orderUpdate.mockResolvedValue(draftRow({ draftStep: 'svc' }));
+
+      const reply = (await plugin.handle({
+        user: ruUser(),
+        content: '/taxi',
+        kind: 'TEXT',
+      })) as { text: string };
+
+      expect(reply.text).toBe('Шаг 5/6: Доп. услуги (по желанию):');
+      expect(prisma.orderUpdate).toHaveBeenCalledWith({
+        where: { id: 'ord-draft' },
+        data: { draftStep: 'svc' },
+      });
     });
   });
 
   /* --------------------------- step transitions ----------------------------- */
 
   describe('step transitions', () => {
-    it('from → saves city, moves to step 2 excluding the departure', async () => {
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 1 }));
+    it('from → saves the city, moves to step 2 and excludes the departure', async () => {
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
       prisma.orderUpdate.mockResolvedValue(
-        draftRow({ draftStep: 2, fromCityId: 'c-msk' }),
+        draftRow({ draftStep: 'to', fromCityId: 'c-msk' }),
       );
 
       const reply = (await plugin.handle({
@@ -273,70 +480,146 @@ describe('TaxiPlugin', () => {
         buttons: Array<{ title: string; callbackData: string }>;
       };
 
-      expect(reply.text).toBe('Шаг 2/6: Куда едем?');
+      expect(reply.text).toBe('Шаг 2/7: Куда едем?');
       expect(prisma.orderUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ fromCityId: 'c-msk', draftStep: 2 }),
+          data: expect.objectContaining({
+            fromCityId: 'c-msk',
+            draftStep: 'to',
+            toCityId: null,
+            dynamicChoices: [],
+            passengerCount: null,
+            departureSlotLabel: null,
+            serviceIds: [],
+          }),
         }),
       );
       const toPayloads = reply.buttons
         .map((b) => b.callbackData)
         .filter((p) => p.startsWith('taxi:to:'));
-      expect(toPayloads).not.toContain('taxi:to:c-msk');
+      expect(toPayloads).toEqual(['taxi:to:c-tvr', 'taxi:to:c-spb']);
     });
 
-    it('to → slot → pax chain advances the draft', async () => {
+    it('option chain advances through the dynamic steps into services', async () => {
+      // slot-12 → PAX step
       prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 2, fromCityId: 'c-msk' }),
+        draftRow({ draftStep: 'dyn:step-slot' }),
       );
-      prisma.orderUpdate.mockResolvedValue(draftRow({ draftStep: 3 }));
+      prisma.optionFindUnique.mockResolvedValue(
+        optionRow('step-slot', 'slot-12'),
+      );
+      prisma.orderUpdate.mockResolvedValueOnce(
+        draftRow({
+          draftStep: 'dyn:step-pax',
+          departureSlotLabel: '12:00',
+          dynamicChoices: [choice('step-slot', 'slot-12')],
+        }),
+      );
+      prisma.stepFindUnique.mockResolvedValue(STEP_PAX);
       let reply = (await plugin.handle({
         user: ruUser(),
-        content: 'taxi:to:c-spb',
+        content: 'taxi:opt:slot-12',
         kind: 'BUTTON',
-      })) as {
-        text: string;
-        buttons: Array<{ title: string; callbackData: string }>;
-      };
-      expect(reply.text).toBe('Шаг 3/6: Время выезда?');
+      })) as { text: string; buttons?: Array<{ title: string }> };
+      expect(reply.text).toBe('Шаг 4/7: Количество человек');
+      expect(prisma.orderUpdate).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            draftStep: 'dyn:step-pax',
+            dynamicChoices: [choice('step-slot', 'slot-12')],
+            departureSlotLabel: '12:00',
+            passengerCount: null,
+            serviceIds: [],
+          }),
+        }),
+      );
 
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 3 }));
-      prisma.orderUpdate.mockResolvedValue(draftRow({ draftStep: 4 }));
+      // pax-2 → color step
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({
+          draftStep: 'dyn:step-pax',
+          departureSlotLabel: '12:00',
+          dynamicChoices: [choice('step-slot', 'slot-12')],
+        }),
+      );
+      prisma.optionFindUnique.mockResolvedValue(optionRow('step-pax', 'pax-2'));
+      prisma.orderUpdate.mockResolvedValueOnce(
+        draftRow({
+          draftStep: 'dyn:step-color',
+          passengerCount: 2,
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+          ],
+        }),
+      );
+      prisma.stepFindUnique.mockResolvedValue(STEP_COLOR);
       reply = (await plugin.handle({
         user: ruUser(),
-        content: 'taxi:slot:s-12',
+        content: 'taxi:opt:pax-2',
         kind: 'BUTTON',
-      })) as {
-        text: string;
-        buttons: Array<{ title: string; callbackData: string }>;
-      };
-      expect(reply.text).toBe('Шаг 4/6: Сколько человек поедет?');
+      })) as { text: string };
+      expect(reply.text).toBe('Шаг 5/7: Выбор цвета машины');
 
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 4 }));
-      prisma.orderUpdate.mockResolvedValue(
-        draftRow({ draftStep: 5, passengerCount: 2 }),
+      // color-black → services
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({
+          draftStep: 'dyn:step-color',
+          passengerCount: 2,
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+          ],
+        }),
+      );
+      prisma.optionFindUnique.mockResolvedValue(
+        optionRow('step-color', 'color-black'),
+      );
+      prisma.orderUpdate.mockResolvedValueOnce(
+        draftRow({
+          draftStep: 'svc',
+          passengerCount: 2,
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+            choice('step-color', 'color-black'),
+          ],
+        }),
       );
       reply = (await plugin.handle({
         user: ruUser(),
-        content: 'taxi:pax:o-2',
+        content: 'taxi:opt:color-black',
         kind: 'BUTTON',
-      })) as {
-        text: string;
-        buttons: Array<{ title: string; callbackData: string }>;
-      };
-      expect(reply.text).toBe('Шаг 5/6: Доп. услуги (по желанию):');
-      expect(reply.buttons.map((b) => b.title)).toContain('Готово');
+      })) as { text: string; buttons: Array<{ title: string }> };
+      expect(reply.text).toBe('Шаг 6/7: Доп. услуги (по желанию):');
+      expect(reply.buttons?.map((b) => b.title)).toContain('Готово');
+    });
+
+    it('answers "nothing to pick" when only the departure city is active', async () => {
+      prisma.cityFindMany.mockResolvedValue([CITIES[0]]);
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({ draftStep: 'to', fromCityId: 'c-msk' }),
+      );
+
+      const reply = await plugin.handle({
+        user: ruUser(),
+        content: '/taxi',
+        kind: 'TEXT',
+      });
+
+      expect(reply).toBe('Сейчас нечего выбрать пунктом назначения.');
     });
 
     it('toggles a service with the ✓ marker and removes it on second press', async () => {
-      prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 5, passengerCount: 2 }),
-      );
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'svc' }));
       prisma.orderUpdate
         .mockResolvedValueOnce(
-          draftRow({ draftStep: 5, serviceIds: ['svc-seat'] }),
+          draftRow({ draftStep: 'svc', serviceIds: ['svc-seat'] }),
         )
-        .mockResolvedValueOnce(draftRow({ draftStep: 5, serviceIds: [] }));
+        .mockResolvedValueOnce(draftRow({ draftStep: 'svc', serviceIds: [] }));
 
       const added = (await plugin.handle({
         user: ruUser(),
@@ -352,7 +635,7 @@ describe('TaxiPlugin', () => {
 
       // Second press sees the draft AFTER the first toggle: marker removed.
       prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 5, passengerCount: 2, serviceIds: ['svc-seat'] }),
+        draftRow({ draftStep: 'svc', serviceIds: ['svc-seat'] }),
       );
       await plugin.handle({
         user: ruUser(),
@@ -369,10 +652,11 @@ describe('TaxiPlugin', () => {
 
   describe('editLast flag (chat-message-editing)', () => {
     it('marks step transitions as in-place edits', async () => {
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 1 }));
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
       prisma.orderUpdate.mockResolvedValue(
-        draftRow({ draftStep: 2, fromCityId: 'c-msk' }),
+        draftRow({ draftStep: 'dyn:step-slot', fromCityId: 'c-msk' }),
       );
+      prisma.stepFindUnique.mockResolvedValue(STEP_SLOT);
 
       const reply = (await plugin.handle({
         user: ruUser(),
@@ -384,7 +668,7 @@ describe('TaxiPlugin', () => {
     });
 
     it('marks page navigation and the service toggle as in-place edits', async () => {
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 1 }));
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
       const pageReply = (await plugin.handle({
         user: ruUser(),
         content: 'taxi:page:1',
@@ -392,11 +676,9 @@ describe('TaxiPlugin', () => {
       })) as { editLast?: boolean };
       expect(pageReply.editLast).toBe(true);
 
-      prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 5, passengerCount: 2 }),
-      );
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'svc' }));
       prisma.orderUpdate.mockResolvedValue(
-        draftRow({ draftStep: 5, serviceIds: ['svc-seat'] }),
+        draftRow({ draftStep: 'svc', serviceIds: ['svc-seat'] }),
       );
       const toggleReply = (await plugin.handle({
         user: ruUser(),
@@ -408,25 +690,19 @@ describe('TaxiPlugin', () => {
 
     it('marks the confirmation screen reached via Готово as an in-place edit', async () => {
       prisma.orderFindFirst.mockResolvedValue(
-        draftRow({
-          draftStep: 5,
-          fromCityId: 'c-msk',
-          toCityId: 'c-spb',
-          departureSlotId: 's-12',
-          passengerCount: 2,
-        }),
+        confirmDraft({ draftStep: 'svc' }),
       );
-      prisma.orderUpdate.mockResolvedValue(
-        draftRow({
-          draftStep: 6,
-          fromCityId: 'c-msk',
-          toCityId: 'c-spb',
-          departureSlotId: 's-12',
-          passengerCount: 2,
-        }),
+      prisma.orderUpdate.mockResolvedValue(confirmDraft());
+      prisma.cityFindUnique.mockImplementation(
+        async ({ where }) =>
+          (
+            ({ 'c-msk': CITIES[0], 'c-spb': CITIES[2] }) as Record<
+              string,
+              unknown
+            >
+          )[where.id],
       );
-      prisma.cityFindUnique.mockResolvedValue(CITIES[0]);
-      prisma.slotFindUnique.mockResolvedValue(SLOTS[1]);
+      prisma.serviceFindMany.mockResolvedValue([SERVICES[0]]);
 
       const reply = (await plugin.handle({
         user: ruUser(),
@@ -434,12 +710,12 @@ describe('TaxiPlugin', () => {
         kind: 'BUTTON',
       })) as { text: string; editLast?: boolean };
 
-      expect(reply.text).toContain('Шаг 6/6: Подтверждение');
+      expect(reply.text).toContain('Шаг 7/7: Подтверждение');
       expect(reply.editLast).toBe(true);
     });
 
     it('keeps the /taxi entry and terminal replies as new messages', async () => {
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 1 }));
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
       const startReply = (await plugin.handle({
         user: ruUser(),
         content: '/taxi',
@@ -447,7 +723,7 @@ describe('TaxiPlugin', () => {
       })) as { editLast?: boolean };
       expect(startReply.editLast).toBeUndefined();
 
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 4 }));
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'svc' }));
       const cancelReply = await plugin.handle({
         user: ruUser(),
         content: 'taxi:cancel',
@@ -461,13 +737,22 @@ describe('TaxiPlugin', () => {
   /* -------------------------- back navigation (D13) ------------------------- */
 
   describe('back navigation (design D13)', () => {
-    it('rolls the draft one step back and re-renders the previous step in place', async () => {
+    it('back from services clears the last dynamic answer', async () => {
       prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 3, fromCityId: 'c-msk', toCityId: 'c-spb' }),
+        confirmDraft({ draftStep: 'svc' }),
       );
       prisma.orderUpdate.mockResolvedValue(
-        draftRow({ draftStep: 2, fromCityId: 'c-msk' }),
+        draftRow({
+          draftStep: 'dyn:step-color',
+          passengerCount: 2,
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+          ],
+        }),
       );
+      prisma.stepFindUnique.mockResolvedValue(STEP_COLOR);
 
       const reply = (await plugin.handle({
         user: ruUser(),
@@ -475,15 +760,84 @@ describe('TaxiPlugin', () => {
         kind: 'BUTTON',
       })) as { text: string; editLast?: boolean };
 
-      expect(reply.text).toBe('Шаг 2/6: Куда едем?');
+      expect(reply.text).toBe('Шаг 5/7: Выбор цвета машины');
       expect(reply.editLast).toBe(true);
-      // Saved fields are untouched — only the step marker rolls back.
       expect(prisma.orderUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { id: 'ord-draft' },
-          data: { draftStep: 2 },
+          data: expect.objectContaining({
+            draftStep: 'dyn:step-color',
+            dynamicChoices: [
+              choice('step-slot', 'slot-12'),
+              choice('step-pax', 'pax-2'),
+            ],
+            passengerCount: 2,
+            departureSlotLabel: '12:00',
+          }),
         }),
       );
+    });
+
+    it('back from a dynamic step clears its own answer', async () => {
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({
+          draftStep: 'dyn:step-pax',
+          passengerCount: 2,
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+          ],
+        }),
+      );
+      prisma.orderUpdate.mockResolvedValue(
+        draftRow({
+          draftStep: 'dyn:step-slot',
+          passengerCount: 2,
+          dynamicChoices: [choice('step-pax', 'pax-2')],
+        }),
+      );
+      prisma.stepFindUnique.mockResolvedValue(STEP_SLOT);
+
+      const reply = (await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:back',
+        kind: 'BUTTON',
+      })) as { text: string };
+
+      expect(reply.text).toBe('Шаг 3/7: Время выезда');
+      expect(prisma.orderUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'ord-draft' },
+          data: expect.objectContaining({
+            draftStep: 'dyn:step-slot',
+            dynamicChoices: [choice('step-pax', 'pax-2')],
+            passengerCount: 2,
+            departureSlotLabel: null,
+          }),
+        }),
+      );
+    });
+
+    it('back from a fixed step only rolls the cursor back', async () => {
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({ draftStep: 'to', fromCityId: 'c-msk' }),
+      );
+      prisma.orderUpdate.mockResolvedValue(
+        draftRow({ draftStep: 'from', fromCityId: 'c-msk' }),
+      );
+
+      const reply = (await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:back',
+        kind: 'BUTTON',
+      })) as { text: string };
+
+      expect(reply.text).toBe('Шаг 1/7: Откуда едем?');
+      expect(prisma.orderUpdate).toHaveBeenCalledWith({
+        where: { id: 'ord-draft' },
+        data: { draftStep: 'from' },
+      });
     });
 
     it('shows «Назад» (taxi:back) on page 1 of steps ≥ 2 and page-nav «Назад» on later pages', async () => {
@@ -497,7 +851,7 @@ describe('TaxiPlugin', () => {
         })),
       );
       prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 2, fromCityId: 'c-0' }),
+        draftRow({ draftStep: 'to', fromCityId: 'c-0' }),
       );
       const page1 = (await plugin.handle({
         user: ruUser(),
@@ -534,19 +888,24 @@ describe('TaxiPlugin', () => {
       expect(reply.buttons.find((b) => b.title === 'Назад')).toBeUndefined();
     });
 
-    it('re-picking the departure resets every lower-priority field', async () => {
+    it('re-picking the departure resets every lower-priority answer', async () => {
       prisma.orderFindFirst.mockResolvedValue(
         draftRow({
-          draftStep: 1,
+          draftStep: 'from',
           fromCityId: 'c-msk',
           toCityId: 'c-spb',
-          departureSlotId: 's-12',
           passengerCount: 2,
+          departureSlotLabel: '12:00',
           serviceIds: ['svc-seat'],
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+            choice('step-color', 'color-black'),
+          ],
         }),
       );
       prisma.orderUpdate.mockResolvedValue(
-        draftRow({ draftStep: 2, fromCityId: 'c-tvr' }),
+        draftRow({ draftStep: 'to', fromCityId: 'c-tvr' }),
       );
 
       const reply = (await plugin.handle({
@@ -555,58 +914,60 @@ describe('TaxiPlugin', () => {
         kind: 'BUTTON',
       })) as { text: string };
 
-      expect(reply.text).toBe('Шаг 2/6: Куда едем?');
+      expect(reply.text).toBe('Шаг 2/7: Куда едем?');
       expect(prisma.orderUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
             fromCityId: 'c-tvr',
-            draftStep: 2,
+            draftStep: 'to',
             toCityId: null,
-            departureSlotId: null,
+            dynamicChoices: [],
             passengerCount: null,
+            departureSlotLabel: null,
             serviceIds: [],
           }),
         }),
       );
     });
 
-    it('re-picking slot or passengers resets their lower fields only', async () => {
+    it('re-picking a dynamic option resets the lower dynamic answers', async () => {
       prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 3, fromCityId: 'c-msk', toCityId: 'c-spb' }),
-      );
-      prisma.slotFindFirst.mockResolvedValue(SLOTS[1]);
-      prisma.orderUpdate.mockResolvedValue(draftRow({ draftStep: 4 }));
-      await plugin.handle({
-        user: ruUser(),
-        content: 'taxi:slot:s-12',
-        kind: 'BUTTON',
-      });
-      expect(prisma.orderUpdate).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            departureSlotId: 's-12',
-            draftStep: 4,
-            passengerCount: null,
-            serviceIds: [],
-          }),
+        draftRow({
+          draftStep: 'dyn:step-slot',
+          passengerCount: 2,
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-pax', 'pax-2'),
+            choice('step-color', 'color-black'),
+          ],
         }),
       );
-
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 4 }));
-      prisma.optionFindFirst.mockResolvedValue(OPTIONS[1]);
-      prisma.orderUpdate.mockResolvedValue(
-        draftRow({ draftStep: 5, passengerCount: 2 }),
+      prisma.optionFindUnique.mockResolvedValue(
+        optionRow('step-slot', 'slot-8'),
       );
-      await plugin.handle({
+      prisma.orderUpdate.mockResolvedValue(
+        draftRow({
+          draftStep: 'dyn:step-pax',
+          dynamicChoices: [choice('step-slot', 'slot-8')],
+        }),
+      );
+      prisma.stepFindUnique.mockResolvedValue(STEP_PAX);
+
+      const reply = (await plugin.handle({
         user: ruUser(),
-        content: 'taxi:pax:o-2',
+        content: 'taxi:opt:slot-8',
         kind: 'BUTTON',
-      });
-      expect(prisma.orderUpdate).toHaveBeenLastCalledWith(
+      })) as { text: string };
+
+      expect(reply.text).toBe('Шаг 4/7: Количество человек');
+      expect(prisma.orderUpdate).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
-            passengerCount: 2,
-            draftStep: 5,
+            draftStep: 'dyn:step-pax',
+            dynamicChoices: [choice('step-slot', 'slot-8')],
+            passengerCount: null,
+            departureSlotLabel: '08:00',
             serviceIds: [],
           }),
         }),
@@ -614,14 +975,31 @@ describe('TaxiPlugin', () => {
     });
 
     it('stale presses after a step-back stay inactive', async () => {
-      // A step-4 button of the old screen after returning to step 1.
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 1 }));
-      const lowerStep = await plugin.handle({
+      // A from-press while the cursor sits on a dynamic step.
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({ draftStep: 'dyn:step-slot' }),
+      );
+      const wrongStep = await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:from:c-msk',
+        kind: 'BUTTON',
+      });
+      expect(String(wrongStep)).toContain('неактивен');
+
+      // Legacy slot/pax payloads of the pre-engine screens have no handler.
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
+      const legacySlot = await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:slot:s-12',
+        kind: 'BUTTON',
+      });
+      expect(String(legacySlot)).toContain('неактивен');
+      const legacyPax = await plugin.handle({
         user: ruUser(),
         content: 'taxi:pax:o-2',
         kind: 'BUTTON',
       });
-      expect(String(lowerStep)).toContain('неактивен');
+      expect(String(legacyPax)).toContain('неактивен');
 
       // «Назад» itself has no button on step 1, on the confirmation or
       // without an active draft — all stale by definition.
@@ -632,9 +1010,7 @@ describe('TaxiPlugin', () => {
       });
       expect(String(fromStepOne)).toContain('неактивен');
 
-      prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 6, fromCityId: 'c-msk', toCityId: 'c-spb' }),
-      );
+      prisma.orderFindFirst.mockResolvedValue(confirmDraft());
       const fromConfirmation = await plugin.handle({
         user: ruUser(),
         content: 'taxi:back',
@@ -651,42 +1027,41 @@ describe('TaxiPlugin', () => {
       expect(String(noDraft)).toContain('неактивен');
       expect(prisma.orderUpdate).not.toHaveBeenCalled();
     });
+
+    it('option presses for another step or an inactive option stay inactive', async () => {
+      // The color option while the cursor sits on the slot step.
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({ draftStep: 'dyn:step-slot' }),
+      );
+      prisma.optionFindUnique.mockResolvedValue(
+        optionRow('step-color', 'color-black'),
+      );
+      const otherStep = await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:opt:color-black',
+        kind: 'BUTTON',
+      });
+      expect(String(otherStep)).toContain('неактивен');
+
+      // The option row itself was deactivated by the admin.
+      prisma.optionFindUnique.mockResolvedValue({
+        ...optionRow('step-slot', 'slot-8'),
+        isActive: false,
+      });
+      const offOption = await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:opt:slot-8',
+        kind: 'BUTTON',
+      });
+      expect(String(offOption)).toContain('неактивен');
+      expect(prisma.orderUpdate).not.toHaveBeenCalled();
+    });
   });
 
   /* ------------------------------ confirmation ------------------------------ */
 
   describe('confirmation', () => {
-    const confirmedDraft = () =>
-      draftRow({
-        draftStep: 6,
-        fromCityId: 'c-msk',
-        toCityId: 'c-spb',
-        departureSlotId: 's-12',
-        passengerCount: 2,
-        serviceIds: ['svc-seat'],
-      });
-
-    it('renders the confirmation summary with base price and surcharges', async () => {
-      prisma.orderFindFirst.mockResolvedValue(
-        draftRow({
-          draftStep: 5,
-          fromCityId: 'c-msk',
-          toCityId: 'c-spb',
-          departureSlotId: 's-12',
-          passengerCount: 2,
-          serviceIds: ['svc-seat'],
-        }),
-      );
-      prisma.orderUpdate.mockResolvedValueOnce(
-        draftRow({
-          draftStep: 6,
-          fromCityId: 'c-msk',
-          toCityId: 'c-spb',
-          departureSlotId: 's-12',
-          passengerCount: 2,
-          serviceIds: ['svc-seat'],
-        }),
-      );
+    const cityMap = () =>
       prisma.cityFindUnique.mockImplementation(
         async ({ where }) =>
           (
@@ -696,7 +1071,13 @@ describe('TaxiPlugin', () => {
             >
           )[where.id],
       );
-      prisma.slotFindUnique.mockResolvedValue(SLOTS[1]);
+
+    it('renders the confirmation summary with the dynamic answers', async () => {
+      prisma.orderFindFirst.mockResolvedValue(
+        confirmDraft({ draftStep: 'svc' }),
+      );
+      prisma.orderUpdate.mockResolvedValue(confirmDraft());
+      cityMap();
       prisma.serviceFindMany.mockResolvedValue([SERVICES[0]]);
 
       const reply = (await plugin.handle({
@@ -705,26 +1086,23 @@ describe('TaxiPlugin', () => {
         kind: 'BUTTON',
       })) as { text: string };
 
-      expect(reply.text).toContain('Шаг 6/6: Подтверждение');
+      expect(reply.text).toContain('Шаг 7/7: Подтверждение');
       expect(reply.text).toContain('Москва → Санкт-Петербург');
-      expect(reply.text).toContain('12:00');
+      // One «заголовок: подпись» line per dynamic answer (spec).
+      expect(reply.text).toContain('Время выезда: 12:00');
+      expect(reply.text).toContain('Количество человек: 2');
+      expect(reply.text).toContain('Выбор цвета машины: чёрный');
       expect(reply.text).toContain('Детское кресло');
       // base 4900 + child seat 300
       expect(reply.text).toContain('5200');
+      expect(prisma.orderUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { draftStep: 'confirm' } }),
+      );
     });
 
     it('confirms: assigns a car, stores NEW with snapshots and replies success', async () => {
-      prisma.orderFindFirst.mockResolvedValue(confirmedDraft());
-      prisma.cityFindUnique.mockImplementation(
-        async ({ where }) =>
-          (
-            ({ 'c-msk': CITIES[0], 'c-spb': CITIES[2] }) as Record<
-              string,
-              unknown
-            >
-          )[where.id],
-      );
-      prisma.slotFindUnique.mockResolvedValue(SLOTS[1]);
+      prisma.orderFindFirst.mockResolvedValue(confirmDraft());
+      cityMap();
       prisma.serviceFindMany.mockResolvedValue([SERVICES[0]]);
       assignment.findFreeCar.mockResolvedValue({
         id: 'car-1',
@@ -735,7 +1113,7 @@ describe('TaxiPlugin', () => {
         features: [],
       });
       const confirmed = {
-        ...confirmedDraft(),
+        ...confirmDraft(),
         status: 'NEW',
         carId: 'car-1',
         priceTotal: 5200,
@@ -758,17 +1136,27 @@ describe('TaxiPlugin', () => {
       expect(String(reply)).toContain('А123ВС77');
       expect(String(reply)).toContain('Иван Петров');
       expect(String(reply)).toContain('5200');
-      // feature requirement passed to the assignment service
+      // Capacity + features + color (D5) + the transaction client (D11).
       expect(assignment.findFreeCar).toHaveBeenCalledWith(
         2,
         ['svc-seat'],
-        expect.anything(),
+        'чёрный',
+        prisma.instance,
       );
       const updateArgs = prisma.orderUpdate.mock.calls[0][0] as {
         data: Record<string, unknown>;
       };
       expect(updateArgs.data.status).toBe('NEW');
       expect(updateArgs.data.carId).toBe('car-1');
+      expect(updateArgs.data.passengerCount).toBe(2);
+      expect(updateArgs.data.departureSlotLabel).toBe('12:00');
+      expect(updateArgs.data.priceBase).toBe(4900);
+      expect(updateArgs.data.priceTotal).toBe(5200);
+      expect(updateArgs.data.dynamicChoices).toEqual([
+        choice('step-slot', 'slot-12'),
+        choice('step-pax', 'pax-2'),
+        choice('step-color', 'color-black'),
+      ]);
       expect(updateArgs.data.carSnapshot).toMatchObject({
         driverName: 'Иван Петров',
         plate: 'А123ВС77',
@@ -776,7 +1164,7 @@ describe('TaxiPlugin', () => {
     });
 
     it('refuses when the pair has no price; draft stays untouched', async () => {
-      prisma.orderFindFirst.mockResolvedValue(confirmedDraft());
+      prisma.orderFindFirst.mockResolvedValue(confirmDraft());
       prisma.cityFindUnique.mockResolvedValue(CITIES[0]);
       prisma.serviceFindMany.mockResolvedValue([]);
       priceMatrix.pairPrice.mockResolvedValue(null);
@@ -793,9 +1181,9 @@ describe('TaxiPlugin', () => {
       expect(prisma.orderUpdate).not.toHaveBeenCalled();
     });
 
-    it('refuses when no free car matches; draft remains at step 6', async () => {
-      prisma.orderFindFirst.mockResolvedValue(confirmedDraft());
-      prisma.cityFindUnique.mockResolvedValue(CITIES[0]);
+    it('refuses when no free car matches; draft remains at the confirmation', async () => {
+      prisma.orderFindFirst.mockResolvedValue(confirmDraft());
+      cityMap();
       prisma.serviceFindMany.mockResolvedValue([]);
       assignment.findFreeCar.mockResolvedValue(null);
 
@@ -808,13 +1196,89 @@ describe('TaxiPlugin', () => {
       expect(reply).toContain('нет свободной машины');
       expect(prisma.orderUpdate).not.toHaveBeenCalled();
     });
+
+    it('drops the capacity constraint when the PAX step is deactivated', async () => {
+      prisma.stepFindMany.mockResolvedValue([STEP_SLOT, STEP_COLOR]);
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({
+          draftStep: 'confirm',
+          fromCityId: 'c-msk',
+          toCityId: 'c-spb',
+          serviceIds: ['svc-seat'],
+          departureSlotLabel: '12:00',
+          dynamicChoices: [
+            choice('step-slot', 'slot-12'),
+            choice('step-color', 'color-black'),
+          ],
+        }),
+      );
+      cityMap();
+      prisma.serviceFindMany.mockResolvedValue([SERVICES[0]]);
+      assignment.findFreeCar.mockResolvedValue({
+        id: 'car-1',
+        model: 'Camry',
+        plate: 'А123ВС77',
+        color: null,
+        driver: { fullName: 'Иван Петров' },
+        features: [],
+      });
+      prisma.orderUpdate.mockResolvedValue(confirmDraft());
+
+      await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:confirm',
+        kind: 'BUTTON',
+      });
+
+      expect(assignment.findFreeCar).toHaveBeenCalledWith(
+        null,
+        ['svc-seat'],
+        'чёрный',
+        prisma.instance,
+      );
+    });
+
+    it('drops the color filter when the chosen option is deactivated', async () => {
+      // liveChoices only sees the still-active option rows.
+      prisma.optionFindMany.mockResolvedValue([
+        optionRow('step-slot', 'slot-12'),
+        optionRow('step-pax', 'pax-2'),
+      ]);
+      prisma.orderFindFirst.mockResolvedValue(confirmDraft());
+      cityMap();
+      prisma.serviceFindMany.mockResolvedValue([SERVICES[0]]);
+      assignment.findFreeCar.mockResolvedValue({
+        id: 'car-1',
+        model: 'Camry',
+        plate: 'А123ВС77',
+        color: null,
+        driver: { fullName: 'Иван Петров' },
+        features: [],
+      });
+      prisma.orderUpdate.mockResolvedValue(confirmDraft());
+
+      await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:confirm',
+        kind: 'BUTTON',
+      });
+
+      expect(assignment.findFreeCar).toHaveBeenCalledWith(
+        2,
+        ['svc-seat'],
+        null,
+        prisma.instance,
+      );
+    });
   });
 
   /* ------------------------------ cancel / stale ---------------------------- */
 
   describe('cancel and stale buttons', () => {
     it('cancel deletes the draft and confirms the cancellation', async () => {
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 4 }));
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({ draftStep: 'dyn:step-slot' }),
+      );
 
       const reply = await plugin.handle({
         user: ruUser(),
@@ -829,11 +1293,13 @@ describe('TaxiPlugin', () => {
     });
 
     it('stale press (wrong step) returns the inactive reply and changes nothing', async () => {
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 3 }));
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({ draftStep: 'dyn:step-slot' }),
+      );
 
       const reply = await plugin.handle({
         user: ruUser(),
-        content: 'taxi:from:c-msk',
+        content: 'taxi:confirm',
         kind: 'BUTTON',
       });
 
@@ -882,7 +1348,7 @@ describe('TaxiPlugin', () => {
         isActive: true,
       }));
 
-    const startAt = async (draftStep: number): Promise<StepReply> => {
+    const startAt = async (draftStep: string): Promise<StepReply> => {
       prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep }));
       return (await plugin.handle({
         user: ruUser(),
@@ -894,9 +1360,9 @@ describe('TaxiPlugin', () => {
     it('renders 9 cities as two pages: 8 items + Далее + Отмена and a page suffix', async () => {
       prisma.cityFindMany.mockResolvedValue(manyCities(9));
 
-      const reply = await startAt(1);
+      const reply = await startAt('from');
 
-      expect(reply.text).toContain('Шаг 1/6');
+      expect(reply.text).toContain('Шаг 1/7');
       expect(reply.text).toContain('страница 1 из 2');
       expect(reply.buttons.map((b) => b.title)).toEqual([
         'Город 0',
@@ -916,15 +1382,15 @@ describe('TaxiPlugin', () => {
     });
 
     it('keeps the exact title on single-page steps', async () => {
-      const reply = await startAt(1);
+      const reply = await startAt('from');
 
-      expect(reply.text).toBe('Шаг 1/6: Откуда едем?');
+      expect(reply.text).toBe('Шаг 1/7: Откуда едем?');
     });
 
     it('navigates pages with taxi:page and shows Назад on page 2 without Далее', async () => {
       prisma.cityFindMany.mockResolvedValue(manyCities(9));
 
-      await startAt(1);
+      await startAt('from');
       const page2 = (await plugin.handle({
         user: ruUser(),
         content: 'taxi:page:2',
@@ -942,7 +1408,7 @@ describe('TaxiPlugin', () => {
     it('keeps every page within MAX_BUTTONS for a huge dictionary', async () => {
       prisma.cityFindMany.mockResolvedValue(manyCities(40));
 
-      let reply = await startAt(1);
+      let reply = await startAt('from');
       let page = 1;
       for (;;) {
         expect(reply.buttons.length).toBeLessThanOrEqual(12);
@@ -965,7 +1431,7 @@ describe('TaxiPlugin', () => {
     it('clamps out-of-range and malformed page presses to the edge pages', async () => {
       prisma.cityFindMany.mockResolvedValue(manyCities(9));
 
-      await startAt(1);
+      await startAt('from');
       const last = (await plugin.handle({
         user: ruUser(),
         content: 'taxi:page:99',
@@ -982,33 +1448,19 @@ describe('TaxiPlugin', () => {
     });
 
     it('svc toggle carries the page and re-renders it with the marker', async () => {
-      prisma.serviceFindMany.mockResolvedValue(
-        Array.from({ length: 12 }, (_, i) => ({
-          id: `svc-${i}`,
-          name: `Услуга ${i}`,
-          surcharge: 10,
-          isCarFeature: false,
-          isActive: true,
-          sortOrder: i,
-        })),
-      );
-      prisma.serviceFindFirst.mockResolvedValue({
-        id: 'svc-9',
-        name: 'Услуга 9',
+      const twelve = Array.from({ length: 12 }, (_, i) => ({
+        id: `svc-${i}`,
+        name: `Услуга ${i}`,
         surcharge: 10,
         isCarFeature: false,
         isActive: true,
-        sortOrder: 9,
-      });
-      prisma.orderFindFirst.mockResolvedValue(
-        draftRow({ draftStep: 5, passengerCount: 2 }),
-      );
+        sortOrder: i,
+      }));
+      prisma.serviceFindMany.mockResolvedValue(twelve);
+      prisma.serviceFindFirst.mockResolvedValue(twelve[9]);
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'svc' }));
       prisma.orderUpdate.mockResolvedValue(
-        draftRow({
-          draftStep: 5,
-          passengerCount: 2,
-          serviceIds: ['svc-9'],
-        }),
+        draftRow({ draftStep: 'svc', serviceIds: ['svc-9'] }),
       );
 
       const reply = (await plugin.handle({
@@ -1037,14 +1489,7 @@ describe('TaxiPlugin', () => {
     });
 
     it('nav press on the confirmation step and without a draft stays inactive', async () => {
-      prisma.orderFindFirst.mockResolvedValue(
-        draftRow({
-          draftStep: 6,
-          fromCityId: 'c-msk',
-          toCityId: 'c-spb',
-          passengerCount: 2,
-        }),
-      );
+      prisma.orderFindFirst.mockResolvedValue(confirmDraft());
       const stale = await plugin.handle({
         user: ruUser(),
         content: 'taxi:page:2',
@@ -1075,7 +1520,7 @@ describe('TaxiPlugin', () => {
         kind: 'TEXT',
       })) as { text: string };
 
-      expect(reply.text).toBe('Step 1/6: Where do you leave from?');
+      expect(reply.text).toBe('Step 1/7: Where do you leave from?');
     });
   });
 
@@ -1083,15 +1528,22 @@ describe('TaxiPlugin', () => {
 
   describe('callback_data size', () => {
     it('keeps every button payload within the Telegram 64-byte limit', async () => {
-      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 1 }));
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
       prisma.orderCreate.mockResolvedValue(draftRow());
+      prisma.orderUpdate.mockResolvedValue(
+        draftRow({ draftStep: 'dyn:step-slot', fromCityId: 'c-msk' }),
+      );
+      prisma.stepFindUnique.mockResolvedValue(STEP_SLOT);
+      prisma.optionFindUnique.mockResolvedValue(
+        optionRow('step-slot', 'slot-8'),
+      );
 
       for (const content of [
         '/taxi',
         'taxi:from:c-msk',
         'taxi:to:c-tvr',
-        'taxi:slot:s-12',
-        'taxi:pax:o-1',
+        'taxi:opt:slot-8',
+        'taxi:opt:slot-12',
         'taxi:page:12',
         'taxi:svc:svc-seat:99',
       ]) {
@@ -1104,14 +1556,14 @@ describe('TaxiPlugin', () => {
           expect(
             Buffer.byteLength(button.callbackData, 'utf8'),
           ).toBeLessThanOrEqual(64);
-          // design D4: cuid-based payloads stay far below the limit (~36 bytes)
-          if (button.callbackData.startsWith('taxi:')) {
-            expect(
-              Buffer.byteLength(button.callbackData, 'utf8'),
-            ).toBeLessThanOrEqual(40);
-          }
         }
       }
+
+      // design D3: the option payload is 'taxi:opt:' + the option id — with
+      // a full 36-char cuid it stays well within the Telegram cap.
+      expect(
+        Buffer.byteLength(`taxi:opt:${'a'.repeat(36)}`, 'utf8'),
+      ).toBeLessThanOrEqual(64);
     });
   });
 });

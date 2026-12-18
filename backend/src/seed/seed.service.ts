@@ -15,6 +15,7 @@ export class SeedService implements OnApplicationBootstrap {
     await this.seedDefaultUser('USER1');
     await this.seedDefaultUser('USER2');
     await this.seedTaxiDictionaries();
+    await this.seedTaxiDynamicSteps();
   }
 
   private async seedDefaultAdmin() {
@@ -97,10 +98,10 @@ export class SeedService implements OnApplicationBootstrap {
   }
 
   /**
-   * Seeds the default taxi dictionaries (cities, extra services, departure
-   * slots, passenger options) — but only those tables that are still empty.
-   * Admin-edited or partially-modified dictionaries are never overwritten or
-   * duplicated (spec taxi-catalog-admin, "Повторный запуск").
+   * Seeds the default taxi dictionaries (cities, extra services) — but only
+   * those tables that are still empty. Admin-edited or partially-modified
+   * dictionaries are never overwritten or duplicated (spec taxi-catalog-admin,
+   * "Повторный запуск").
    */
   private async seedTaxiDictionaries() {
     await this.seedIfEmpty(
@@ -183,29 +184,6 @@ export class SeedService implements OnApplicationBootstrap {
           ],
         }),
     );
-
-    await this.seedIfEmpty(
-      'taxi departure slots',
-      () => this.prisma.taxiDepartureSlot.count(),
-      () =>
-        this.prisma.taxiDepartureSlot.createMany({
-          data: [
-            { time: '08:00', sortOrder: 0 },
-            { time: '12:00', sortOrder: 1 },
-            { time: '16:00', sortOrder: 2 },
-            { time: '20:00', sortOrder: 3 },
-          ],
-        }),
-    );
-
-    await this.seedIfEmpty(
-      'taxi passenger options',
-      () => this.prisma.taxiPassengerOption.count(),
-      () =>
-        this.prisma.taxiPassengerOption.createMany({
-          data: [1, 2, 3, 4].map((count, i) => ({ count, sortOrder: i })),
-        }),
-    );
   }
 
   /** Runs `seed` only when `count` reports an empty table. */
@@ -219,5 +197,66 @@ export class SeedService implements OnApplicationBootstrap {
     }
     await seed();
     this.logger.log(`Seeded default ${label}`);
+  }
+
+  /**
+   * Seeds the default dynamic wizard steps — system steps "Время выезда"
+   * and "Количество человек" with their variants plus the example "Выбор
+   * цвета машины" — only when the whole table is still empty. A migrated
+   * database is already filled by the data transfer, and a later restart
+   * never resurrects steps the admin deleted (spec taxi-dynamic-steps,
+   * "Удаление примера не восстанавливается").
+   */
+  private async seedTaxiDynamicSteps() {
+    await this.seedIfEmpty(
+      'taxi dynamic steps',
+      () => this.prisma.taxiDynamicStep.count(),
+      () =>
+        this.prisma.$transaction([
+          this.prisma.taxiDynamicStep.create({
+            data: {
+              title: 'Время выезда',
+              systemKey: 'SLOT',
+              sortOrder: 10,
+              options: {
+                create: [
+                  { label: '08:00', sortOrder: 0 },
+                  { label: '12:00', sortOrder: 1 },
+                  { label: '16:00', sortOrder: 2 },
+                  { label: '20:00', sortOrder: 3 },
+                ],
+              },
+            },
+          }),
+          this.prisma.taxiDynamicStep.create({
+            data: {
+              title: 'Количество человек',
+              systemKey: 'PAX',
+              sortOrder: 20,
+              options: {
+                create: [1, 2, 3, 4].map((count, i) => ({
+                  label: String(count),
+                  value: count,
+                  sortOrder: i,
+                })),
+              },
+            },
+          }),
+          this.prisma.taxiDynamicStep.create({
+            data: {
+              title: 'Выбор цвета машины',
+              carAttribute: 'color',
+              sortOrder: 30,
+              options: {
+                create: [
+                  { label: 'белый', sortOrder: 0 },
+                  { label: 'чёрный', sortOrder: 1 },
+                  { label: 'серебристый', sortOrder: 2 },
+                ],
+              },
+            },
+          }),
+        ]),
+    );
   }
 }
