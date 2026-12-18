@@ -142,8 +142,10 @@ with `400`/`409` errors surfaced through the shared `ApiError` helper:
   «Влиять на подбор машины» checkbox makes the step filter the car
   auto-assignment);
 - **Drivers** — driver cards with nested cars (plate, seats, feature
-  checkboxes); the card header carries «Изменить» (activates the bottom edit
-  form and scrolls to it) and «Удалить» (delete with confirmation);
+  checkboxes) that are added, edited (the row «Редактировать» prefills the
+  nested car form) and deleted; the card header carries «Изменить»
+  (activates the bottom edit form and scrolls to it) and «Удалить» (delete
+  with confirmation);
 - **Prices** — the symmetric city-pair matrix with manual pair editing and a
   «Рассчитать автоматически» button;
 - **Orders** — the order table with passenger, route, dynamic step answers

@@ -3,6 +3,7 @@ import {
   ElementRef,
   OnInit,
   computed,
+  effect,
   inject,
   signal,
   viewChild,
@@ -24,8 +25,9 @@ function carFeaturesLabel(car: TaxiCarDto): string {
  * stack (spec generic-crud): driver cards stay bespoke, the car table and
  * both forms are grid/form configuration. The card header carries the
  * «Изменить»/«Удалить» buttons: «Изменить» prefills the bottom form and
- * scrolls to it. Car-feature services come from the services dictionary
- * (`isCarFeature`).
+ * scrolls to it. Car rows edit in place: the row «Редактировать» opens the
+ * nested car form prefilled the same way. Car-feature services come from
+ * the services dictionary (`isCarFeature`).
  */
 @Component({
   selector: 'app-taxi-drivers',
@@ -136,9 +138,9 @@ function carFeaturesLabel(car: TaxiCarDto): string {
           [rows]="driver.cars"
           [columns]="carColumns"
           [actionError]="carDeleteError()"
-          [canEdit]="false"
           emptyMessage="Машин нет — добавьте первую."
           [confirmMessage]="confirmCarDelete"
+          (edit)="onCarEdit(driver, $event)"
           (remove)="onCarRemove(driver, $event)"
         />
 
@@ -148,8 +150,10 @@ function carFeaturesLabel(car: TaxiCarDto): string {
 
         @if (carFormDriverId() === driver.id) {
           <app-crud-form
-            title="Новая машина"
+            #carForm
+            [title]="editingCarId() ? 'Редактировать машину' : 'Новая машина'"
             [fields]="carFields()"
+            [editing]="editingCarId() !== null"
             [error]="carFormError()"
             [submitting]="carSubmitting()"
             (save)="onCarSubmit($event)"
@@ -225,10 +229,34 @@ export class TaxiDriversComponent implements OnInit {
 
   /* ------------------------------ car form -------------------------------- */
 
+  /** The nested car form renders per card, so the query is optional. */
+  private readonly carForm = viewChild<CrudFormComponent>('carForm');
+
   readonly carFormDriverId = signal<string | null>(null);
+  readonly editingCarId = signal<string | null>(null);
   readonly carSubmitting = signal(false);
   readonly carFormError = signal<string | null>(null);
   readonly carDeleteError = signal<string | null>(null);
+
+  /**
+   * Prefill of the nested car form lands after the render pass — the form
+   * may not exist yet when the edit action fires.
+   */
+  private readonly pendingCarPrefill = signal<Record<
+    string,
+    CrudFormFieldValue
+  > | null>(null);
+
+  constructor() {
+    effect(() => {
+      const form = this.carForm();
+      const values = this.pendingCarPrefill();
+      if (form && values) {
+        form.prefill(values);
+        this.pendingCarPrefill.set(null);
+      }
+    });
+  }
 
   /** Only the car-feature services make sense as car equipment checkboxes. */
   readonly carFeatures = computed(() =>
@@ -354,17 +382,44 @@ export class TaxiDriversComponent implements OnInit {
     if (this.editingDriverId() === driver.id) {
       this.resetDriverForm();
     }
+    if (this.carFormDriverId() === driver.id) {
+      this.closeCarForm();
+    }
   }
 
   /* ------------------------------- car CRUD ------------------------------- */
 
   openCarForm(driverId: string): void {
-    this.carFormDriverId.set(driverId);
     this.carFormError.set(null);
+    if (this.carFormDriverId() === driverId) {
+      // Re-opening the create form over a previous edit: wipe the values.
+      this.editingCarId.set(null);
+      this.carForm()?.resetForm();
+      return;
+    }
+    this.carFormDriverId.set(driverId);
+    this.editingCarId.set(null);
+    this.pendingCarPrefill.set(null);
   }
 
   closeCarForm(): void {
     this.carFormDriverId.set(null);
+    this.editingCarId.set(null);
+    this.pendingCarPrefill.set(null);
+  }
+
+  onCarEdit(driver: TaxiDriverDto, car: TaxiCarDto): void {
+    this.carFormDriverId.set(driver.id);
+    this.editingCarId.set(car.id);
+    this.carFormError.set(null);
+    this.carDeleteError.set(null);
+    this.pendingCarPrefill.set({
+      model: car.model,
+      plate: car.plate,
+      color: car.color ?? '',
+      seats: car.seats,
+      featureServiceIds: car.features.map((feature) => feature.id),
+    });
   }
 
   onCarSubmit(values: Record<string, CrudFormFieldValue>): void {
@@ -381,25 +436,27 @@ export class TaxiDriversComponent implements OnInit {
         color?: string;
         featureServiceIds: string[];
       };
-    const body: {
-      model: string;
-      plate: string;
-      seats: number;
-      featureServiceIds: string[];
-      color?: string;
-    } = {
+    const carId = this.editingCarId();
+    const body = {
       model,
       plate,
       seats,
       featureServiceIds: [...featureServiceIds],
     };
-    if (color) {
-      body.color = color;
-    }
 
     this.carSubmitting.set(true);
-    this.driversSource
-      .createCar(driverId, body)
+    const operation = carId
+      ? this.driversSource.updateCar(driverId, carId, {
+          // Edit with the field cleared → wipe the stored color: null is
+          // the update DTO's "no color" value.
+          ...body,
+          color: color || null,
+        })
+      : this.driversSource.createCar(driverId, {
+          ...body,
+          ...(color ? { color } : {}),
+        });
+    operation
       .then(() => this.closeCarForm())
       .catch((error: unknown) => {
         this.carFormError.set(
@@ -416,5 +473,8 @@ export class TaxiDriversComponent implements OnInit {
         error instanceof Error ? error.message : String(error),
       );
     });
+    if (this.editingCarId() === car.id) {
+      this.closeCarForm();
+    }
   }
 }
