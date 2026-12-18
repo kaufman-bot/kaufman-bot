@@ -204,7 +204,7 @@ export class TaxiCatalogController {
   @ApiCreatedResponse({ type: TaxiDynamicStepDto })
   @ApiBadRequestResponse({
     type: ApiErrorDto,
-    description: 'Empty title or carAttribute outside {null, color}',
+    description: 'Empty title or non-boolean affectsCarMatching',
   })
   createDynamicStep(@Body() dto: CreateTaxiDynamicStepRequestDto) {
     return this.dynamicSteps.create(dto);

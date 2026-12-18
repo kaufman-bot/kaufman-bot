@@ -45,7 +45,7 @@ describe('TaxiDynamicStepsService', () => {
     prisma.stepCreate.mockResolvedValue({
       id: 'step-1',
       title: 'Выбор цвета машины',
-      carAttribute: 'color',
+      affectsCarMatching: true,
       isActive: true,
       sortOrder: 30,
       options: [],
@@ -53,7 +53,7 @@ describe('TaxiDynamicStepsService', () => {
 
     const result = await service.create({
       title: '  Выбор цвета машины  ',
-      carAttribute: 'color',
+      affectsCarMatching: true,
       sortOrder: 30,
     });
 
@@ -61,7 +61,7 @@ describe('TaxiDynamicStepsService', () => {
     expect(prisma.stepCreate).toHaveBeenCalledWith({
       data: {
         title: 'Выбор цвета машины',
-        carAttribute: 'color',
+        affectsCarMatching: true,
         isActive: true,
         sortOrder: 30,
       },
@@ -76,24 +76,24 @@ describe('TaxiDynamicStepsService', () => {
     expect(prisma.stepCreate).not.toHaveBeenCalled();
   });
 
-  it('rejects a carAttribute outside {null, color} with 400', async () => {
-    for (const bad of ['seats', 'plate', '']) {
+  it('rejects a non-boolean affectsCarMatching with 400', async () => {
+    for (const bad of ['color', 'true', 1]) {
       await expect(
-        service.create({ title: 'X', carAttribute: bad as never }),
+        service.create({ title: 'X', affectsCarMatching: bad as never }),
       ).rejects.toThrow(BadRequestException);
     }
     expect(prisma.stepCreate).not.toHaveBeenCalled();
   });
 
-  it('accepts an explicit null carAttribute (no binding)', async () => {
+  it('defaults affectsCarMatching to false (no filter)', async () => {
     prisma.stepCreate.mockResolvedValue({ id: 'step-2', title: 'X' });
 
-    await service.create({ title: 'X', carAttribute: null });
+    await service.create({ title: 'X' });
 
     expect(prisma.stepCreate).toHaveBeenCalledWith({
       data: {
         title: 'X',
-        carAttribute: null,
+        affectsCarMatching: false,
         isActive: true,
         sortOrder: 0,
       },

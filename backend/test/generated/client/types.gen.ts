@@ -910,9 +910,9 @@ export type TaxiDynamicStepDto = {
      */
     title: string;
     /**
-     * Car attribute the choice filters the auto-assignment by; the only allowed value is `color`
+     * Whether the chosen option filters the car auto-assignment (the option label must equal the car color)
      */
-    carAttribute?: 'color';
+    affectsCarMatching: boolean;
     /**
      * Marks a system step (SLOT — departure time, PAX — passenger count): protected from deletion
      */
@@ -945,9 +945,9 @@ export type CreateTaxiDynamicStepRequestDto = {
      */
     title: string;
     /**
-     * Car attribute the choice filters by; null means no binding
+     * Whether the choice filters the car auto-assignment
      */
-    carAttribute?: 'color';
+    affectsCarMatching?: boolean;
     isActive?: boolean;
     sortOrder?: number;
 };
@@ -958,9 +958,9 @@ export type UpdateTaxiDynamicStepRequestDto = {
      */
     title?: string;
     /**
-     * Car attribute the choice filters by; explicit null clears the binding
+     * Whether the choice filters the car auto-assignment
      */
-    carAttribute?: 'color';
+    affectsCarMatching?: boolean;
     isActive?: boolean;
     sortOrder?: number;
 };
@@ -2949,7 +2949,7 @@ export type TaxiCatalogControllerCreateDynamicStepV1Data = {
 
 export type TaxiCatalogControllerCreateDynamicStepV1Errors = {
     /**
-     * Empty title or carAttribute outside {null, color}
+     * Empty title or non-boolean affectsCarMatching
      */
     400: ApiErrorDto;
     /**

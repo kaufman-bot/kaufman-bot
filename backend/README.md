@@ -298,7 +298,7 @@ The taxi domain has two halves: an **admin REST API** for dictionaries, the pric
 
 - `GET|POST|PATCH|DELETE /api/v1/taxi/cities` — route cities with `distanceKm` (kilometrage that drives the price auto-calc), `isActive` and `sortOrder`; names are unique (409 on duplicates). A city referenced by submitted orders cannot be deleted (400); wizard drafts referencing it are deleted instead.
 - `GET|POST|PATCH|DELETE /api/v1/taxi/services` — extra services with `surcharge` and the `isCarFeature` flag (feature services demand car equipment, see auto-assignment below).
-- `GET|POST|PATCH|DELETE /api/v1/taxi/dynamic-steps` — wizard step definitions (`title`, optional `carAttribute: "color"`, `isActive`, `sortOrder`); system steps (`SLOT`/`PAX`) answer 409 on DELETE but stay editable. `GET|POST /api/v1/taxi/dynamic-steps/:id/options` and `PATCH|DELETE /api/v1/taxi/dynamic-options/:id` — options of a step; a positive `value` is required only on the system PAX step (the passenger count), on regular steps it is ignored and stays null.
+- `GET|POST|PATCH|DELETE /api/v1/taxi/dynamic-steps` — wizard step definitions (`title`, `affectsCarMatching` — whether the chosen option filters the car auto-assignment, `isActive`, `sortOrder`); system steps (`SLOT`/`PAX`) answer 409 on DELETE but stay editable. `GET|POST /api/v1/taxi/dynamic-steps/:id/options` and `PATCH|DELETE /api/v1/taxi/dynamic-options/:id` — options of a step; a positive `value` is required only on the system PAX step (the passenger count), on regular steps it is ignored and stays null.
 - `GET|POST|PATCH|DELETE /api/v1/taxi/drivers` and `GET|POST|PATCH|DELETE /api/v1/taxi/drivers/:driverId/cars` — drivers with nested cars; a car has a unique `plate`, a required `seats` capacity and `features` (m-n to `isCarFeature` services). Deleting a driver cascades to his cars; a car or driver holding a NEW/CONFIRMED order cannot be deleted.
 - `GET /api/v1/taxi/price-matrix` — the full matrix with city names; `PUT /api/v1/taxi/price-matrix/:fromCityId/:toCityId` — upsert one pair (rows are stored normalized `fromCityId < toCityId`, so prices are symmetric by construction); `POST /api/v1/taxi/price-matrix/auto-calc` — derive prices from the cities' `distanceKm` (400 while fewer than two cities exist).
 - `GET /api/v1/taxi/orders?status=…` — order list with the passenger, route, prices and the service/car snapshots; the default filter is `NEW`+`CONFIRMED` (`DRAFT` wizard rows never leak), a single explicit status can be requested instead. `PATCH /api/v1/taxi/orders/:id` — status change (enum-validated); `COMPLETED`/`CANCELLED` release the assigned car.
@@ -322,7 +322,7 @@ On **Confirm** the plugin computes the route price from the price matrix, adds s
 
 - both the car and its driver are active;
 - `seats >= passengerCount` — the filter is skipped when no live passenger-count answer exists (the system PAX step is disabled or its chosen option is off);
-- an optional exact match on the body `color` coming from a step bound with `carAttribute: "color"`; a car without a color never matches;
+- an optional exact match on the body `color` coming from a step flagged `affectsCarMatching`; a car without a color never matches;
 - the car must provide **every** requested `isCarFeature` service;
 - "free" means no `NEW`/`CONFIRMED` order holds the car (`TAXI_CAR_BUSY_STATUSES`) — `COMPLETED`/`CANCELLED` orders release it automatically, no extra bookkeeping;
 - best-fit: the smallest sufficient `seats` wins, ties broken by earlier creation.

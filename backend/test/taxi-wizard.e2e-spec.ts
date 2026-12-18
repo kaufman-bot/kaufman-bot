@@ -5,9 +5,10 @@ import type {
 } from './generated/client/types.gen.js';
 import { ActivityHelper } from './utils/activity-helper.js';
 import { unwrap } from './utils/api-result.js';
+import type { SequenceStep } from './utils/taxi-dynamic-steps.js';
 import {
   loadDynamicSequence,
-  screenOfColorStep,
+  optionForStep,
   screenOfServices,
   screenOfSystemKey,
   totalScreens,
@@ -331,32 +332,52 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
   };
 
   /**
-   * Drives one rider through wizard screens 1..(total−2) (from → to → the
-   * dynamic steps via `taxi:opt:` → optional service) and returns the
-   * services step reply, so callers decide how the «Готово» press plays
-   * out — an unpriced route refuses right at the confirmation screen
-   * (renderConfirmation), before any «Подтвердить» button exists.
+   * The dynamic-answer ids the walk presses on the seeded steps (the
+   * first active option covers any admin-added step).
    */
-  const driveToServices = async (
-    rider: ActivityHelper,
-    fx: {
-      fromCityId: string;
-      toCityId: string;
-      slotOptionId: string;
-      paxOptionId: string;
-      colorOptionId: string;
-      serviceId?: string;
-    },
-  ): Promise<ChatMessageDto> => {
-    const seq = await loadDynamicSequence(adminA.sdk);
-    const total = totalScreens(seq);
-    const slotNo = screenOfSystemKey(seq, 'SLOT');
-    const paxNo = screenOfSystemKey(seq, 'PAX');
-    const colorNo = screenOfColorStep(seq);
-    expect(slotNo).toBeGreaterThan(2);
-    expect(paxNo).toBeGreaterThan(2);
-    expect(colorNo).toBeGreaterThan(2);
+  type WizardFixture = {
+    fromCityId: string;
+    toCityId: string;
+    slotOptionId: string;
+    paxOptionId: string;
+    colorOptionId: string;
+    serviceId?: string;
+  };
 
+  /**
+   * Presses through every dynamic step of the live sequence starting from
+   * a reply that shows the first step screen, asserting each landing
+   * screen in order (the next dynamic step, or services after the last).
+   */
+  const pressThroughDynamics = async (
+    rider: ActivityHelper,
+    reply: ChatMessageDto,
+    fx: WizardFixture,
+    seq: SequenceStep[],
+  ): Promise<ChatMessageDto> => {
+    const total = totalScreens(seq);
+    for (let i = 0; i < seq.length; i += 1) {
+      reply = await pressViaPages(
+        rider,
+        reply,
+        `taxi:opt:${optionForStep(fx, seq[i]!)}`,
+      );
+      const landed = i + 1 < seq.length ? 4 + i : screenOfServices(seq);
+      expect(reply.content).toContain(`Step ${landed}/${total}`);
+    }
+    return reply;
+  };
+
+  /**
+   * Drives one rider from a fresh `/taxi` through from → to → the dynamic
+   * steps via `taxi:opt:` and returns the last screen's reply.
+   */
+  const walkWizardTo = async (
+    rider: ActivityHelper,
+    fx: WizardFixture,
+    seq: SequenceStep[],
+  ): Promise<ChatMessageDto> => {
+    const total = totalScreens(seq);
     let reply = await wizardStep(rider, null, () => sendText(rider, '/taxi'));
     expect(reply.content).toContain(`Step 1/${total}`);
 
@@ -366,29 +387,44 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(reply.content).toContain(`Step 2/${total}`);
 
     reply = await pressViaPages(rider, reply, `taxi:to:${fx.toCityId}`);
-    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
+    expect(reply.content).toContain(`Step 3/${total}`);
 
-    reply = await pressViaPages(rider, reply, `taxi:opt:${fx.slotOptionId}`);
-    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
+    return pressThroughDynamics(rider, reply, fx, seq);
+  };
 
-    reply = await pressViaPages(rider, reply, `taxi:opt:${fx.paxOptionId}`);
-    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
+  /**
+   * Drives one rider through wizard screens 1..(total−2) (from → to → the
+   * dynamic steps via `taxi:opt:` → optional service) and returns the
+   * services step reply, so callers decide how the «Готово» press plays
+   * out — an unpriced route refuses right at the confirmation screen
+   * (renderConfirmation), before any «Подтвердить» button exists.
+   */
+  const driveToServices = async (
+    rider: ActivityHelper,
+    fx: WizardFixture,
+  ): Promise<ChatMessageDto> => {
+    const seq = await loadDynamicSequence(adminA.sdk);
+    // The seeded system/color steps must be live; any admin-added active
+    // step shifts the numbering, so the walk follows the sequence order.
+    expect(seq.some((item) => item.step.systemKey === 'SLOT')).toBe(true);
+    expect(seq.some((item) => item.step.systemKey === 'PAX')).toBe(true);
+    expect(seq.some((item) => item.step.affectsCarMatching)).toBe(true);
 
-    reply = await pressViaPages(rider, reply, `taxi:opt:${fx.colorOptionId}`);
-    expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
-
+    let reply = await walkWizardTo(rider, fx, seq);
     if (fx.serviceId) {
       // The fixture service may live on a later page; the toggle re-renders
       // that page with the ✓ marker (its payload carries the current page).
       reply = await pressViaPages(rider, reply, `taxi:svc:${fx.serviceId}`);
-      expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
+      expect(reply.content).toContain(
+        `Step ${screenOfServices(seq)}/${totalScreens(seq)}`,
+      );
       const marked = await findButtonAcrossPages(
         rider,
         reply,
         `taxi:svc:${fx.serviceId}`,
       );
       expect(marked.button.title.startsWith('✓ ')).toBe(true);
-      reply = marked.reply;
+      return marked.reply;
     }
     return reply;
   };
@@ -677,21 +713,28 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     // the passenger count come from the system steps' options.
     const seq = await loadDynamicSequence(adminA.sdk);
     const total = totalScreens(seq);
-    const slotNo = screenOfSystemKey(seq, 'SLOT');
-    const paxNo = screenOfSystemKey(seq, 'PAX');
-    const colorNo = screenOfColorStep(seq);
+    const fx: WizardFixture = {
+      fromCityId: cityA.id,
+      toCityId: cityB.id,
+      slotOptionId: '',
+      paxOptionId: '',
+      colorOptionId: '',
+    };
     const slotStep = seq.find((item) => item.step.systemKey === 'SLOT');
     expect(slotStep).toBeDefined();
     const noon = slotStep!.options.find((option) => option.label === '12:00');
     expect(noon).toBeDefined();
+    fx.slotOptionId = noon!.id;
     const paxStep = seq.find((item) => item.step.systemKey === 'PAX');
     expect(paxStep).toBeDefined();
     const twoPassengers = paxStep!.options.find((option) => option.value === 2);
     expect(twoPassengers).toBeDefined();
-    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    fx.paxOptionId = twoPassengers!.id;
+    const colorStep = seq.find((item) => item.step.affectsCarMatching);
     expect(colorStep).toBeDefined();
     const colorOption = colorStep!.options[0];
     expect(colorOption).toBeDefined();
+    fx.colorOptionId = colorOption!.id;
 
     // A distinct price for the NEW pair — the confirmation must show it,
     // proving the refill used the re-picked route, not the stale one.
@@ -703,13 +746,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       'PUT /taxi/price-matrix (back-nav route)',
     );
 
-    const services = await driveToServices(riderA, {
-      fromCityId: cityA.id,
-      toCityId: cityB.id,
-      slotOptionId: noon!.id,
-      paxOptionId: twoPassengers!.id,
-      colorOptionId: colorOption!.id,
-    });
+    const services = await driveToServices(riderA, fx);
     expect(services.content).toContain(
       `Step ${screenOfServices(seq)}/${total}`,
     );
@@ -731,21 +768,17 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     const screensBefore = await countWizardScreens();
 
     // «Назад» walks the same row back step by step (in-place edits): the
-    // services step rolls back through color → passengers → departure
-    // time → destination → departure, resetting each dynamic answer.
-    let reply = await wizardStep(riderA, services, () =>
-      press(riderA, 'taxi:back'),
-    );
-    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
-    expect(reply.id).toBe(wizardRowId);
-
-    reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
-    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
-    expect(reply.id).toBe(wizardRowId);
-
-    reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
-    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
-    expect(reply.id).toBe(wizardRowId);
+    // services step rolls back through every dynamic step in reverse
+    // sequence order → destination → departure, resetting each answer.
+    let reply = services;
+    for (let i = 0; i < seq.length; i += 1) {
+      reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
+      // The rollback lands on the step at sequence index seq.length−1−i.
+      expect(reply.content).toContain(
+        `Step ${3 + seq.length - 1 - i}/${total}`,
+      );
+      expect(reply.id).toBe(wizardRowId);
+    }
 
     reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
     expect(reply.content).toContain(`Step 2/${total}`);
@@ -765,16 +798,9 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(reply.id).toBe(wizardRowId);
 
     reply = await pressViaPages(riderA, reply, `taxi:to:${cityB.id}`);
-    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
+    expect(reply.content).toContain(`Step 3/${total}`);
 
-    reply = await pressViaPages(riderA, reply, `taxi:opt:${noon!.id}`);
-    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
-
-    reply = await pressViaPages(riderA, reply, `taxi:opt:${twoPassengers!.id}`);
-    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
-
-    reply = await pressViaPages(riderA, reply, `taxi:opt:${colorOption!.id}`);
-    expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
+    reply = await pressThroughDynamics(riderA, reply, fx, seq);
 
     const confirmation = await wizardStep(riderA, reply, () =>
       press(riderA, 'taxi:done'),
@@ -825,7 +851,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(paxStep).toBeDefined();
     const twoPassengers = paxStep!.options.find((option) => option.value === 2);
     expect(twoPassengers).toBeDefined();
-    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    const colorStep = seq.find((item) => item.step.affectsCarMatching);
     expect(colorStep).toBeDefined();
     const colorOption = colorStep!.options[0];
     expect(colorOption).toBeDefined();
@@ -931,7 +957,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(paxStep).toBeDefined();
     const twoPassengers = paxStep!.options.find((option) => option.value === 2);
     expect(twoPassengers).toBeDefined();
-    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    const colorStep = seq.find((item) => item.step.affectsCarMatching);
     expect(colorStep).toBeDefined();
     const whiteOption = colorStep!.options.find(
       (option) => option.label === 'белый',

@@ -7,10 +7,10 @@ import type {
 import { ActivityHelper } from './utils/activity-helper.js';
 import { messageOf, unwrap } from './utils/api-result.js';
 import {
+  expectedChoice,
   loadDynamicSequence,
-  screenOfColorStep,
+  optionForStep,
   screenOfServices,
-  screenOfSystemKey,
   totalScreens,
 } from './utils/taxi-dynamic-steps.js';
 
@@ -343,7 +343,7 @@ describe('Taxi admin console (e2e, running backend)', () => {
     // sequence (a step with no active options is not passable), so creating
     // it active cannot disturb concurrent wizard riders.
     expect(created.isActive).toBe(true);
-    expect(created.carAttribute ?? null).toBeNull();
+    expect(created.affectsCarMatching).toBe(false);
     expect(created.systemKey ?? null).toBeNull();
     expect(created.options).toEqual([]);
     createdStepIds.push(created.id);
@@ -368,19 +368,19 @@ describe('Taxi admin console (e2e, running backend)', () => {
 
     const badAttribute =
       await adminA.sdk.taxiCatalogControllerCreateDynamicStepV1({
-        body: { title: `${title}-3`, carAttribute: BOGUS_ATTRIBUTE },
+        body: { title: `${title}-3`, affectsCarMatching: BOGUS_FLAG },
       });
     expect(badAttribute.response?.status).toBe(400);
 
     const renamed = unwrap(
       await adminA.sdk.taxiCatalogControllerUpdateDynamicStepV1({
         path: { id: created.id },
-        body: { title: `${title}-v2`, carAttribute: 'color', sortOrder: 5 },
+        body: { title: `${title}-v2`, affectsCarMatching: true, sortOrder: 5 },
       }),
       'PATCH /taxi/dynamic-steps/:id',
     );
     expect(renamed.title).toBe(`${title}-v2`);
-    expect(renamed.carAttribute).toBe('color');
+    expect(renamed.affectsCarMatching).toBe(true);
     expect(renamed.sortOrder).toBe(5);
 
     // System steps (the seeded SLOT/PAX pair) cannot be deleted (409) but
@@ -923,12 +923,11 @@ describe('Taxi admin console (e2e, running backend)', () => {
   }): Promise<ChatMessageDto> => {
     const seq = await loadDynamicSequence(adminA.sdk);
     const total = totalScreens(seq);
-    const slotNo = screenOfSystemKey(seq, 'SLOT');
-    const paxNo = screenOfSystemKey(seq, 'PAX');
-    const colorNo = screenOfColorStep(seq);
-    expect(slotNo).toBeGreaterThan(2);
-    expect(paxNo).toBeGreaterThan(2);
-    expect(colorNo).toBeGreaterThan(2);
+    // The seeded system/color steps must be live; any admin-added active
+    // step shifts the numbering, so the walk follows the sequence order.
+    expect(seq.some((item) => item.step.systemKey === 'SLOT')).toBe(true);
+    expect(seq.some((item) => item.step.systemKey === 'PAX')).toBe(true);
+    expect(seq.some((item) => item.step.affectsCarMatching)).toBe(true);
 
     let reply = await wizardStep(null, () => sendText('/taxi'));
     expect(reply.content).toContain(`Step 1/${total}`);
@@ -939,16 +938,16 @@ describe('Taxi admin console (e2e, running backend)', () => {
     expect(reply.content).toContain(`Step 2/${total}`);
 
     reply = await pressViaPages(reply, `taxi:to:${fx.toCityId}`);
-    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
+    expect(reply.content).toContain(`Step 3/${total}`);
 
-    reply = await pressViaPages(reply, `taxi:opt:${fx.slotOptionId}`);
-    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
-
-    reply = await pressViaPages(reply, `taxi:opt:${fx.paxOptionId}`);
-    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
-
-    reply = await pressViaPages(reply, `taxi:opt:${fx.colorOptionId}`);
-    expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
+    for (let i = 0; i < seq.length; i += 1) {
+      reply = await pressViaPages(
+        reply,
+        `taxi:opt:${optionForStep(fx, seq[i]!)}`,
+      );
+      const landed = i + 1 < seq.length ? 4 + i : screenOfServices(seq);
+      expect(reply.content).toContain(`Step ${landed}/${total}`);
+    }
 
     // The fixture service may live on a later page; the toggle re-renders
     // that page with the ✓ marker (its payload carries the current page).
@@ -1029,7 +1028,7 @@ describe('Taxi admin console (e2e, running backend)', () => {
     expect(paxStep).toBeDefined();
     const paxOption = paxStep!.options.find((option) => option.value === 2);
     expect(paxOption).toBeDefined();
-    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    const colorStep = seq.find((item) => item.step.affectsCarMatching);
     expect(colorStep).toBeDefined();
     const colorOption = colorStep!.options.find(
       (option) => option.label === 'белый',
@@ -1066,27 +1065,17 @@ describe('Taxi admin console (e2e, running backend)', () => {
     expect(order!.departureSlotLabel).toBe(slotOption!.label);
     expect(order!.passengerCount).toBe(2);
     // The dynamic answers are snapshotted with their step titles — the
-    // admin list renders them as «title: label» rows.
-    expect(order!.dynamicChoices).toEqual([
-      {
-        stepId: slotStep!.step.id,
-        stepTitle: slotStep!.step.title,
-        optionId: slotOption!.id,
-        optionLabel: slotOption!.label,
-      },
-      {
-        stepId: paxStep!.step.id,
-        stepTitle: paxStep!.step.title,
-        optionId: paxOption!.id,
-        optionLabel: paxOption!.label,
-      },
-      {
-        stepId: colorStep!.step.id,
-        stepTitle: colorStep!.step.title,
-        optionId: colorOption!.id,
-        optionLabel: colorOption!.label,
-      },
-    ]);
+    // admin list renders them as «title: label» rows. The walk pressed one
+    // option per live sequence step, so the snapshot mirrors it (admin-
+    // added steps contribute their pressed first option too).
+    const seededIds = {
+      slotOptionId: slotOption!.id,
+      paxOptionId: paxOption!.id,
+      colorOptionId: colorOption!.id,
+    };
+    expect(order!.dynamicChoices).toEqual(
+      seq.map((item) => expectedChoice(item, optionForStep(seededIds, item))),
+    );
     expect(order!.services).toEqual([
       { id: service.id, name: service.name, surcharge: 150 },
     ]);
@@ -1232,8 +1221,8 @@ describe('Taxi admin console (e2e, running backend)', () => {
  */
 const BOGUS_STATUS = 'BOGUS' as unknown as 'NEW';
 const DRAFT_STATUS = 'DRAFT' as unknown as 'NEW';
-/** carAttribute value the API contract forbids (only null/'color' pass). */
-const BOGUS_ATTRIBUTE = 'leather' as unknown as 'color';
+/** affectsCarMatching value the API contract forbids (only booleans pass). */
+const BOGUS_FLAG = 'leather' as unknown as boolean;
 
 /** Normalized pair price from the matrix or undefined when unset. */
 function pairPriceOf(

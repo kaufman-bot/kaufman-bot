@@ -139,8 +139,8 @@ with `400`/`409` errors surfaced through the shared `ApiError` helper:
 - **Dynamic steps** — wizard step cards with their nested option tables
   (add/edit/delete options; the system «Время выезда» and «Количество
   человек» steps hide deletion, PAX options carry the passenger count, the
-  «Фильтр по цвету машины» checkbox binds a step to the car-assignment
-  color filter);
+  «Влиять на подбор машины» checkbox makes the step filter the car
+  auto-assignment);
 - **Drivers** — driver cards with nested cars (plate, seats, feature
   checkboxes); the card header carries «Изменить» (activates the bottom edit
   form and scrolls to it) and «Удалить» (delete with confirmation);
