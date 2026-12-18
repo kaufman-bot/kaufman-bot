@@ -592,8 +592,8 @@ jsdom **не** знает `EventSource`; заглушка вынесена в
 именованное событие — `es.addEventListener('Date', ...)` как fallback.
 
 Пример —
-[`backend/src/controllers/time.controller.ts`](../backend/src/controllers/time.controller.ts),
-[`frontend/src/app/dashboard.service.ts`](../frontend/src/app/dashboard.service.ts).
+[`backend/src/domain/controllers/time.controller.ts`](../backend/src/domain/controllers/time.controller.ts),
+[`frontend/src/app/domain/dashboard/dashboard.service.ts`](../frontend/src/app/domain/dashboard/dashboard.service.ts).
 
 ---
 
@@ -802,7 +802,7 @@ be in the list of open requests».
 `inputmode="numeric"`, не полагаясь на `NumberValueAccessor`: сигнал остаётся
 строкой, «abc» не съедается браузером до валидации (сообщение «целое число
 ≥ 0» показывается корректно). Паттерн —
-[`cities.component.ts`](../frontend/src/app/taxi-admin/cities.component.ts)
+[`cities.component.ts`](../frontend/src/app/crud/taxi/cities.component.ts)
 (поля distanceKm/surcharge/count). Альтернатива — `String($event ?? '')` в
 каждом `ngModelChange` — не используется из-за шаблонного шума.
 
@@ -833,7 +833,7 @@ FormControl остаются пустыми, DOM-значение — тоже; 
 **Fix.** Перед программным вводом дренировать очередь:
 `await fixture.whenStable()` (или явный `await Promise.resolve()`) после
 первого `fixture.detectChanges()`. Паттерн —
-[`cities.component.spec.ts`](../frontend/src/app/taxi-admin/cities.component.spec.ts),
+[`cities.component.spec.ts`](../frontend/src/app/crud/taxi/cities.component.spec.ts),
 первая строка `fillForm`. Альтернатива — задавать состояние через сигналы
 компонента (`formName.set(...)`) вместо DOM-событий, но тогда не
 тестируется view→model-плайн.
@@ -859,7 +859,7 @@ Jest-спеке), хотя данные в сигнале есть. Ошибок
 **Fix.** Для lookup-таблиц, используемых в шаблонах, строить `Record` через
 `Object`-литерал вместо `Map`: индексация `record[key]` в шаблоне работает.
 Паттерн — `cityById` в
-[`prices.component.ts`](../frontend/src/app/taxi-admin/prices.component.ts).
+[`prices.component.ts`](../frontend/src/app/domain/taxi/prices.component.ts).
 Если нужен именно `Map` — вызывать `.get()` явно в шаблоне.
 
 **Boundary.** Шаблонные выражения с индексацией. В TypeScript-коде
@@ -882,7 +882,7 @@ Jest-спеке), хотя данные в сигнале есть. Ошибок
 
 **Fix.** Выносить преобразование в метод компонента:
 `carFeaturesLabel(car)` в
-[`drivers.component.ts`](../frontend/src/app/taxi-admin/drivers.component.ts)
+[`drivers.component.ts`](../frontend/src/app/crud/taxi/drivers.component.ts)
 вместо inline `car.features.map((f) => ...)` в шаблоне. Плоские вызовы
 (`join`, тернарники) в шаблонах допустимы.
 
@@ -914,7 +914,7 @@ Angular с поддержкой функций в шаблонах (экспер
 `mockImplementationOnce(async () => { throw new TaxiApiError('...') })` —
 async-функция возвращает promise того же реалма, что и `await` компонента.
 Паттерн —
-[`orders.component.spec.ts`](../frontend/src/app/taxi-admin/orders.component.spec.ts),
+[`orders.component.spec.ts`](../frontend/src/app/domain/taxi/orders.component.spec.ts),
 тест «shows the API error and restores the row status on failure».
 
 **Boundary.** Тесты Angular-компонентов с зоной и rejection-моками jest.
@@ -1473,14 +1473,47 @@ tunnel`, Telegram-мост молчит в обе стороны, а сохра�
 После получения адреса потоки `resume()`-ятся (не `destroy()` — иначе tuna ловит
 EPIPE на остатке баннера).
 
-В dev `TELEGRAM_WEBHOOK_BASE_URL` держат **пустым**, а адрес берут из логов: тот же
-`getBaseUrl()` печатает `Public base URL: … [источник]`, `Dev tunnel forwards: … ->
-http://127.0.0.1:<port>` и `Telegram webhook URL: …/api/telegram/webhook/<botId>`.
+В dev `TELEGRAM_WEBHOOK_BASE_URL` держат **пустым**, а адрес берут из вывода
+`npm run start:dev` (строка `Tunnel: …`, `scripts/dev-tunnel-access.sh`) или из
+логов: тот же `getBaseUrl()` печатает `Public base URL: … [источник]`,
+`Dev tunnel forwards: … -> http://127.0.0.1:<port>` и
+`Telegram webhook URL: …/api/telegram/webhook/<botId>`.
 Непустое значение теперь само видно в логах с пометкой источника — это и есть
-диагноз «туннель перебит ручным base».
+диагноз «туннель перебит ручным base». Консольный вывод исключает адрес прошлого
+процесса по снимку `tuna tunnel list`, снятому до `pm2 start`: показывать его —
+значит отправить разработчика на мёртвый сайт.
 
 **Boundary.** Режим `NODE_ENV=development` с автоматическим туннелем из change
 `sdelat-tak-chtoby-https-tuna-am-v-rezhime-razrabotki-zapuska`; в prod
 `TELEGRAM_WEBHOOK_BASE_URL` обязателен и туннель не поднимается. Побочный эффект
 общий для любого управления дочерним процессом из `nest start --watch`: осиротевший
 `tuna http` переживает рестарт и держит мёртвый хост (`pgrep -af "tuna http"`).
+
+<a id="ngmodel-disabled-microtask"></a>
+
+## NgModel откладывает `[disabled]` в микротаск — синхронные DOM-ассерты читают устаревшее состояние
+
+**Symptom.** Компонентный тест: поле с `ngModel` и биндингом
+`[disabled]="…"`; после `fixture.detectChanges()`
+`expect(input.disabled).toBe(true)` получает `false` (или наоборот), хотя
+`ng-reflect-is-disabled="true"` уже стоит, а компонентная логика (например
+`isTelegramViewSelected()`) возвращает правильное значение.
+
+**Root cause.** `NgModel` перехватывает биндинг `[disabled]` на себя
+(input-алиас `isDisabled` в `@angular/forms`) и откладывает
+`control.disable()/enable()` в **микротаск** (`resolvedPromise.then(…)`).
+Нативный атрибут обновляется только после микротаска через
+ControlValueAccessor (`setDisabledState`), поэтому синхронный ассерт видит
+устаревший DOM. Комбинация «`ng-reflect-*`-атрибут стоит, нативного
+атрибута нет» — маркер именно этой ловушки: директива биндинг съела, до
+DOM он ещё не доехал.
+
+**Fix / pattern.** Тест в `fakeAsync`: после `detectChanges()` —
+`tick()`, и только потом DOM-ассерты. Пример: «disables sending in a
+Telegram view…» в
+[`frontend/src/app/domain/chat/chat.component.spec.ts`](../frontend/src/app/domain/chat/chat.component.spec.ts)
+(change `add-chat-sidebar-bot-views`).
+
+**Boundary.** Template-driven формы (`ngModel`). Реактивные формы
+(`FormControl.disable()` вызван кодом) применяют состояние синхронно —
+`tick` не нужен.

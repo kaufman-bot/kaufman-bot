@@ -373,6 +373,21 @@ export type MessageQuoteDto = {
     content: string;
 };
 
+export type MessageDeliveryErrorDto = {
+    /**
+     * Transport the delivery failed on (the reply's channel snapshot target)
+     */
+    channel: 'WEB' | 'TELEGRAM';
+    /**
+     * Full technical error text (e.g. the Telegram API rejection message)
+     */
+    error: string;
+    /**
+     * When the failure was recorded
+     */
+    createdAt: string;
+};
+
 export type ChatMessageDto = {
     /**
      * Unique message identifier
@@ -414,6 +429,14 @@ export type ChatMessageDto = {
      * Channels the message was delivered to: USER messages carry the single channel they were written from; BOT replies carry both 'WEB' and 'TELEGRAM' when the reply also went to Telegram
      */
     deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+    /**
+     * Friendly notice shown to the end user when a transport failed to deliver this message (null when delivery succeeded or is unknown). Carries no technical details; populated for user-side reads.
+     */
+    deliveryNotice: string | null;
+    /**
+     * Full technical delivery-failure details (design D13). Populated only for admin-facing reads (mock-bot console history); empty for user-side reads.
+     */
+    deliveryErrors: Array<MessageDeliveryErrorDto>;
     /**
      * When the opposite side read the message (null if unread)
      */
@@ -485,6 +508,10 @@ export type ChatStreamEventDto = {
      * Channels the message was delivered to (see ChatMessageDto.deliveredTo)
      */
     deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+    /**
+     * Friendly notice rendered in the user's chat when a transport failed to deliver this message (design D13; null otherwise). The raw technical error text is intentionally stripped from user streams — admins see it in the mock-bot console instead.
+     */
+    deliveryNotice: string | null;
     /**
      * When the message was created
      */
@@ -602,6 +629,10 @@ export type MockBotStreamEventDto = {
      * Channels the message was delivered to (see ChatMessageDto.deliveredTo)
      */
     deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+    /**
+     * Full technical detail of a failed delivery attempt (design D13): set only on delivery-failure events, where the rest of the payload describes the message whose delivery failed. Null on ordinary message events. Never sent to user-side streams.
+     */
+    deliveryError: MessageDeliveryErrorDto | null;
     /**
      * When the message was created
      */
@@ -877,52 +908,15 @@ export type UpdateTaxiExtraServiceRequestDto = {
     sortOrder?: number;
 };
 
-export type TaxiDepartureSlotDto = {
+export type TaxiDynamicOptionDto = {
     /**
-     * Departure time, `HH:MM`
+     * Button caption in the bot
      */
-    time: string;
+    label: string;
     /**
-     * Inactive slots are hidden from the wizard
+     * Machine value of the system PAX step option (passenger count); null for regular steps
      */
-    isActive: boolean;
-    /**
-     * Manual order; ties break by time
-     */
-    sortOrder: number;
-    /**
-     * cuid of the slot
-     */
-    id: string;
-};
-
-export type TaxiDepartureSlotListDto = {
-    slots: Array<TaxiDepartureSlotDto>;
-};
-
-export type CreateTaxiDepartureSlotRequestDto = {
-    /**
-     * Departure time, `HH:MM`
-     */
-    time: string;
-    isActive?: boolean;
-    sortOrder?: number;
-};
-
-export type UpdateTaxiDepartureSlotRequestDto = {
-    /**
-     * Departure time, `HH:MM`
-     */
-    time?: string;
-    isActive?: boolean;
-    sortOrder?: number;
-};
-
-export type TaxiPassengerOptionDto = {
-    /**
-     * Allowed passenger count
-     */
-    count: number;
+    value?: number | null;
     /**
      * Inactive options are hidden from the wizard
      */
@@ -932,29 +926,102 @@ export type TaxiPassengerOptionDto = {
      */
     sortOrder: number;
     /**
+     * Id of the owning step
+     */
+    stepId: string;
+    /**
      * cuid of the option
      */
     id: string;
 };
 
-export type TaxiPassengerOptionListDto = {
-    options: Array<TaxiPassengerOptionDto>;
+export type TaxiDynamicStepDto = {
+    /**
+     * Step title — also the bot prompt of the step and the summary line of the order
+     */
+    title: string;
+    /**
+     * Whether the chosen option filters the car auto-assignment (the option label must equal the car color)
+     */
+    affectsCarMatching: boolean;
+    /**
+     * Marks a system step (SLOT — departure time, PAX — passenger count): protected from deletion
+     */
+    systemKey?: 'SLOT' | 'PAX';
+    /**
+     * Inactive steps are skipped by the wizard
+     */
+    isActive: boolean;
+    /**
+     * Position in the wizard sequence between the destination city and the extra services
+     */
+    sortOrder: number;
+    /**
+     * Options of the step, ordered for the wizard buttons
+     */
+    options: Array<TaxiDynamicOptionDto>;
+    /**
+     * cuid of the step
+     */
+    id: string;
 };
 
-export type CreateTaxiPassengerOptionRequestDto = {
+export type TaxiDynamicStepListDto = {
+    steps: Array<TaxiDynamicStepDto>;
+};
+
+export type CreateTaxiDynamicStepRequestDto = {
     /**
-     * Allowed passenger count (unique)
+     * Step title (non-empty) — bot prompt and summary line
      */
-    count: number;
+    title: string;
+    /**
+     * Whether the choice filters the car auto-assignment
+     */
+    affectsCarMatching?: boolean;
     isActive?: boolean;
     sortOrder?: number;
 };
 
-export type UpdateTaxiPassengerOptionRequestDto = {
+export type UpdateTaxiDynamicStepRequestDto = {
     /**
-     * Allowed passenger count (unique)
+     * Step title (non-empty)
      */
-    count?: number;
+    title?: string;
+    /**
+     * Whether the choice filters the car auto-assignment
+     */
+    affectsCarMatching?: boolean;
+    isActive?: boolean;
+    sortOrder?: number;
+};
+
+export type TaxiDynamicOptionListDto = {
+    options: Array<TaxiDynamicOptionDto>;
+};
+
+export type CreateTaxiDynamicOptionRequestDto = {
+    /**
+     * Button caption in the bot
+     */
+    label: string;
+    /**
+     * Machine value of the system PAX step option (passenger count, positive integer); ignored for regular steps
+     */
+    value?: number | null;
+    isActive?: boolean;
+    sortOrder?: number;
+};
+
+export type UpdateTaxiDynamicOptionRequestDto = {
+    /**
+     * Button caption in the bot
+     */
+    label?: string;
+    /**
+     * Machine value of the system PAX step option (positive integer); ignored for regular steps
+     */
+    value?: number | null;
     isActive?: boolean;
     sortOrder?: number;
 };
@@ -1094,6 +1161,25 @@ export type UpdateTaxiCarRequestDto = {
     isActive?: boolean;
 };
 
+export type TaxiOrderDynamicChoiceDto = {
+    /**
+     * Dynamic step id at confirmation time
+     */
+    stepId: string;
+    /**
+     * Step title at confirmation time
+     */
+    stepTitle: string;
+    /**
+     * Chosen option id at confirmation time
+     */
+    optionId: string;
+    /**
+     * Chosen option label at confirmation time
+     */
+    optionLabel: string;
+};
+
 export type TaxiOrderServiceSnapshotDto = {
     /**
      * Service id at confirmation time
@@ -1161,6 +1247,10 @@ export type TaxiOrderDto = {
      * Passenger count at confirmation time
      */
     passengerCount?: number | null;
+    /**
+     * Answers of the dynamic wizard steps (step title + option label), frozen at confirmation
+     */
+    dynamicChoices: Array<TaxiOrderDynamicChoiceDto>;
     /**
      * Selected services with surcharges, frozen at confirmation
      */
@@ -2843,7 +2933,7 @@ export type TaxiCatalogControllerUpdateServiceV1Responses = {
 
 export type TaxiCatalogControllerUpdateServiceV1Response = TaxiCatalogControllerUpdateServiceV1Responses[keyof TaxiCatalogControllerUpdateServiceV1Responses];
 
-export type TaxiCatalogControllerListDepartureSlotsV1Data = {
+export type TaxiCatalogControllerListDynamicStepsV1Data = {
     body?: never;
     headers?: {
         /**
@@ -2853,10 +2943,10 @@ export type TaxiCatalogControllerListDepartureSlotsV1Data = {
     };
     path?: never;
     query?: never;
-    url: '/api/v1/taxi/departure-slots';
+    url: '/api/v1/taxi/dynamic-steps';
 };
 
-export type TaxiCatalogControllerListDepartureSlotsV1Errors = {
+export type TaxiCatalogControllerListDynamicStepsV1Errors = {
     /**
      * No valid API key
      */
@@ -2867,16 +2957,16 @@ export type TaxiCatalogControllerListDepartureSlotsV1Errors = {
     403: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerListDepartureSlotsV1Error = TaxiCatalogControllerListDepartureSlotsV1Errors[keyof TaxiCatalogControllerListDepartureSlotsV1Errors];
+export type TaxiCatalogControllerListDynamicStepsV1Error = TaxiCatalogControllerListDynamicStepsV1Errors[keyof TaxiCatalogControllerListDynamicStepsV1Errors];
 
-export type TaxiCatalogControllerListDepartureSlotsV1Responses = {
-    200: TaxiDepartureSlotListDto;
+export type TaxiCatalogControllerListDynamicStepsV1Responses = {
+    200: TaxiDynamicStepListDto;
 };
 
-export type TaxiCatalogControllerListDepartureSlotsV1Response = TaxiCatalogControllerListDepartureSlotsV1Responses[keyof TaxiCatalogControllerListDepartureSlotsV1Responses];
+export type TaxiCatalogControllerListDynamicStepsV1Response = TaxiCatalogControllerListDynamicStepsV1Responses[keyof TaxiCatalogControllerListDynamicStepsV1Responses];
 
-export type TaxiCatalogControllerCreateDepartureSlotV1Data = {
-    body: CreateTaxiDepartureSlotRequestDto;
+export type TaxiCatalogControllerCreateDynamicStepV1Data = {
+    body: CreateTaxiDynamicStepRequestDto;
     headers?: {
         /**
          * API key of an ADMIN account (?apiKey= also works).
@@ -2885,12 +2975,12 @@ export type TaxiCatalogControllerCreateDepartureSlotV1Data = {
     };
     path?: never;
     query?: never;
-    url: '/api/v1/taxi/departure-slots';
+    url: '/api/v1/taxi/dynamic-steps';
 };
 
-export type TaxiCatalogControllerCreateDepartureSlotV1Errors = {
+export type TaxiCatalogControllerCreateDynamicStepV1Errors = {
     /**
-     * time must be HH:MM (00:00..23:59)
+     * Empty title or non-boolean affectsCarMatching
      */
     400: ApiErrorDto;
     /**
@@ -2901,21 +2991,17 @@ export type TaxiCatalogControllerCreateDepartureSlotV1Errors = {
      * Authenticated account is not an admin
      */
     403: ApiErrorDto;
-    /**
-     * Departure time already exists
-     */
-    409: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerCreateDepartureSlotV1Error = TaxiCatalogControllerCreateDepartureSlotV1Errors[keyof TaxiCatalogControllerCreateDepartureSlotV1Errors];
+export type TaxiCatalogControllerCreateDynamicStepV1Error = TaxiCatalogControllerCreateDynamicStepV1Errors[keyof TaxiCatalogControllerCreateDynamicStepV1Errors];
 
-export type TaxiCatalogControllerCreateDepartureSlotV1Responses = {
-    201: TaxiDepartureSlotDto;
+export type TaxiCatalogControllerCreateDynamicStepV1Responses = {
+    201: TaxiDynamicStepDto;
 };
 
-export type TaxiCatalogControllerCreateDepartureSlotV1Response = TaxiCatalogControllerCreateDepartureSlotV1Responses[keyof TaxiCatalogControllerCreateDepartureSlotV1Responses];
+export type TaxiCatalogControllerCreateDynamicStepV1Response = TaxiCatalogControllerCreateDynamicStepV1Responses[keyof TaxiCatalogControllerCreateDynamicStepV1Responses];
 
-export type TaxiCatalogControllerRemoveDepartureSlotV1Data = {
+export type TaxiCatalogControllerRemoveDynamicStepV1Data = {
     body?: never;
     headers?: {
         /**
@@ -2925,15 +3011,15 @@ export type TaxiCatalogControllerRemoveDepartureSlotV1Data = {
     };
     path: {
         /**
-         * Slot id
+         * Step id
          */
         id: string;
     };
     query?: never;
-    url: '/api/v1/taxi/departure-slots/{id}';
+    url: '/api/v1/taxi/dynamic-steps/{id}';
 };
 
-export type TaxiCatalogControllerRemoveDepartureSlotV1Errors = {
+export type TaxiCatalogControllerRemoveDynamicStepV1Errors = {
     /**
      * No valid API key
      */
@@ -2943,24 +3029,28 @@ export type TaxiCatalogControllerRemoveDepartureSlotV1Errors = {
      */
     403: ApiErrorDto;
     /**
-     * Slot not found
+     * Dynamic step not found
      */
     404: ApiErrorDto;
+    /**
+     * System step cannot be deleted
+     */
+    409: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerRemoveDepartureSlotV1Error = TaxiCatalogControllerRemoveDepartureSlotV1Errors[keyof TaxiCatalogControllerRemoveDepartureSlotV1Errors];
+export type TaxiCatalogControllerRemoveDynamicStepV1Error = TaxiCatalogControllerRemoveDynamicStepV1Errors[keyof TaxiCatalogControllerRemoveDynamicStepV1Errors];
 
-export type TaxiCatalogControllerRemoveDepartureSlotV1Responses = {
+export type TaxiCatalogControllerRemoveDynamicStepV1Responses = {
     /**
-     * Slot deleted
+     * Step deleted
      */
     204: void;
 };
 
-export type TaxiCatalogControllerRemoveDepartureSlotV1Response = TaxiCatalogControllerRemoveDepartureSlotV1Responses[keyof TaxiCatalogControllerRemoveDepartureSlotV1Responses];
+export type TaxiCatalogControllerRemoveDynamicStepV1Response = TaxiCatalogControllerRemoveDynamicStepV1Responses[keyof TaxiCatalogControllerRemoveDynamicStepV1Responses];
 
-export type TaxiCatalogControllerUpdateDepartureSlotV1Data = {
-    body: UpdateTaxiDepartureSlotRequestDto;
+export type TaxiCatalogControllerUpdateDynamicStepV1Data = {
+    body: UpdateTaxiDynamicStepRequestDto;
     headers?: {
         /**
          * API key of an ADMIN account (?apiKey= also works).
@@ -2969,17 +3059,17 @@ export type TaxiCatalogControllerUpdateDepartureSlotV1Data = {
     };
     path: {
         /**
-         * Slot id
+         * Step id
          */
         id: string;
     };
     query?: never;
-    url: '/api/v1/taxi/departure-slots/{id}';
+    url: '/api/v1/taxi/dynamic-steps/{id}';
 };
 
-export type TaxiCatalogControllerUpdateDepartureSlotV1Errors = {
+export type TaxiCatalogControllerUpdateDynamicStepV1Errors = {
     /**
-     * Invalid time format
+     * Invalid field values
      */
     400: ApiErrorDto;
     /**
@@ -2991,24 +3081,20 @@ export type TaxiCatalogControllerUpdateDepartureSlotV1Errors = {
      */
     403: ApiErrorDto;
     /**
-     * Slot not found
+     * Dynamic step not found
      */
     404: ApiErrorDto;
-    /**
-     * Departure time already exists
-     */
-    409: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerUpdateDepartureSlotV1Error = TaxiCatalogControllerUpdateDepartureSlotV1Errors[keyof TaxiCatalogControllerUpdateDepartureSlotV1Errors];
+export type TaxiCatalogControllerUpdateDynamicStepV1Error = TaxiCatalogControllerUpdateDynamicStepV1Errors[keyof TaxiCatalogControllerUpdateDynamicStepV1Errors];
 
-export type TaxiCatalogControllerUpdateDepartureSlotV1Responses = {
-    200: TaxiDepartureSlotDto;
+export type TaxiCatalogControllerUpdateDynamicStepV1Responses = {
+    200: TaxiDynamicStepDto;
 };
 
-export type TaxiCatalogControllerUpdateDepartureSlotV1Response = TaxiCatalogControllerUpdateDepartureSlotV1Responses[keyof TaxiCatalogControllerUpdateDepartureSlotV1Responses];
+export type TaxiCatalogControllerUpdateDynamicStepV1Response = TaxiCatalogControllerUpdateDynamicStepV1Responses[keyof TaxiCatalogControllerUpdateDynamicStepV1Responses];
 
-export type TaxiCatalogControllerListPassengerOptionsV1Data = {
+export type TaxiCatalogControllerListDynamicStepOptionsV1Data = {
     body?: never;
     headers?: {
         /**
@@ -3016,12 +3102,17 @@ export type TaxiCatalogControllerListPassengerOptionsV1Data = {
          */
         'x-api-key'?: string;
     };
-    path?: never;
+    path: {
+        /**
+         * Step id
+         */
+        id: string;
+    };
     query?: never;
-    url: '/api/v1/taxi/passenger-options';
+    url: '/api/v1/taxi/dynamic-steps/{id}/options';
 };
 
-export type TaxiCatalogControllerListPassengerOptionsV1Errors = {
+export type TaxiCatalogControllerListDynamicStepOptionsV1Errors = {
     /**
      * No valid API key
      */
@@ -3030,32 +3121,41 @@ export type TaxiCatalogControllerListPassengerOptionsV1Errors = {
      * Authenticated account is not an admin
      */
     403: ApiErrorDto;
+    /**
+     * Dynamic step not found
+     */
+    404: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerListPassengerOptionsV1Error = TaxiCatalogControllerListPassengerOptionsV1Errors[keyof TaxiCatalogControllerListPassengerOptionsV1Errors];
+export type TaxiCatalogControllerListDynamicStepOptionsV1Error = TaxiCatalogControllerListDynamicStepOptionsV1Errors[keyof TaxiCatalogControllerListDynamicStepOptionsV1Errors];
 
-export type TaxiCatalogControllerListPassengerOptionsV1Responses = {
-    200: TaxiPassengerOptionListDto;
+export type TaxiCatalogControllerListDynamicStepOptionsV1Responses = {
+    200: TaxiDynamicOptionListDto;
 };
 
-export type TaxiCatalogControllerListPassengerOptionsV1Response = TaxiCatalogControllerListPassengerOptionsV1Responses[keyof TaxiCatalogControllerListPassengerOptionsV1Responses];
+export type TaxiCatalogControllerListDynamicStepOptionsV1Response = TaxiCatalogControllerListDynamicStepOptionsV1Responses[keyof TaxiCatalogControllerListDynamicStepOptionsV1Responses];
 
-export type TaxiCatalogControllerCreatePassengerOptionV1Data = {
-    body: CreateTaxiPassengerOptionRequestDto;
+export type TaxiCatalogControllerCreateDynamicStepOptionV1Data = {
+    body: CreateTaxiDynamicOptionRequestDto;
     headers?: {
         /**
          * API key of an ADMIN account (?apiKey= also works).
          */
         'x-api-key'?: string;
     };
-    path?: never;
+    path: {
+        /**
+         * Step id
+         */
+        id: string;
+    };
     query?: never;
-    url: '/api/v1/taxi/passenger-options';
+    url: '/api/v1/taxi/dynamic-steps/{id}/options';
 };
 
-export type TaxiCatalogControllerCreatePassengerOptionV1Errors = {
+export type TaxiCatalogControllerCreateDynamicStepOptionV1Errors = {
     /**
-     * count must be a positive integer
+     * Empty label or missing/invalid value on the system PAX step option
      */
     400: ApiErrorDto;
     /**
@@ -3067,20 +3167,20 @@ export type TaxiCatalogControllerCreatePassengerOptionV1Errors = {
      */
     403: ApiErrorDto;
     /**
-     * Passenger option already exists
+     * Dynamic step not found
      */
-    409: ApiErrorDto;
+    404: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerCreatePassengerOptionV1Error = TaxiCatalogControllerCreatePassengerOptionV1Errors[keyof TaxiCatalogControllerCreatePassengerOptionV1Errors];
+export type TaxiCatalogControllerCreateDynamicStepOptionV1Error = TaxiCatalogControllerCreateDynamicStepOptionV1Errors[keyof TaxiCatalogControllerCreateDynamicStepOptionV1Errors];
 
-export type TaxiCatalogControllerCreatePassengerOptionV1Responses = {
-    201: TaxiPassengerOptionDto;
+export type TaxiCatalogControllerCreateDynamicStepOptionV1Responses = {
+    201: TaxiDynamicOptionDto;
 };
 
-export type TaxiCatalogControllerCreatePassengerOptionV1Response = TaxiCatalogControllerCreatePassengerOptionV1Responses[keyof TaxiCatalogControllerCreatePassengerOptionV1Responses];
+export type TaxiCatalogControllerCreateDynamicStepOptionV1Response = TaxiCatalogControllerCreateDynamicStepOptionV1Responses[keyof TaxiCatalogControllerCreateDynamicStepOptionV1Responses];
 
-export type TaxiCatalogControllerRemovePassengerOptionV1Data = {
+export type TaxiCatalogControllerRemoveDynamicOptionV1Data = {
     body?: never;
     headers?: {
         /**
@@ -3095,10 +3195,10 @@ export type TaxiCatalogControllerRemovePassengerOptionV1Data = {
         id: string;
     };
     query?: never;
-    url: '/api/v1/taxi/passenger-options/{id}';
+    url: '/api/v1/taxi/dynamic-options/{id}';
 };
 
-export type TaxiCatalogControllerRemovePassengerOptionV1Errors = {
+export type TaxiCatalogControllerRemoveDynamicOptionV1Errors = {
     /**
      * No valid API key
      */
@@ -3108,24 +3208,24 @@ export type TaxiCatalogControllerRemovePassengerOptionV1Errors = {
      */
     403: ApiErrorDto;
     /**
-     * Option not found
+     * Dynamic option not found
      */
     404: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerRemovePassengerOptionV1Error = TaxiCatalogControllerRemovePassengerOptionV1Errors[keyof TaxiCatalogControllerRemovePassengerOptionV1Errors];
+export type TaxiCatalogControllerRemoveDynamicOptionV1Error = TaxiCatalogControllerRemoveDynamicOptionV1Errors[keyof TaxiCatalogControllerRemoveDynamicOptionV1Errors];
 
-export type TaxiCatalogControllerRemovePassengerOptionV1Responses = {
+export type TaxiCatalogControllerRemoveDynamicOptionV1Responses = {
     /**
      * Option deleted
      */
     204: void;
 };
 
-export type TaxiCatalogControllerRemovePassengerOptionV1Response = TaxiCatalogControllerRemovePassengerOptionV1Responses[keyof TaxiCatalogControllerRemovePassengerOptionV1Responses];
+export type TaxiCatalogControllerRemoveDynamicOptionV1Response = TaxiCatalogControllerRemoveDynamicOptionV1Responses[keyof TaxiCatalogControllerRemoveDynamicOptionV1Responses];
 
-export type TaxiCatalogControllerUpdatePassengerOptionV1Data = {
-    body: UpdateTaxiPassengerOptionRequestDto;
+export type TaxiCatalogControllerUpdateDynamicOptionV1Data = {
+    body: UpdateTaxiDynamicOptionRequestDto;
     headers?: {
         /**
          * API key of an ADMIN account (?apiKey= also works).
@@ -3139,12 +3239,12 @@ export type TaxiCatalogControllerUpdatePassengerOptionV1Data = {
         id: string;
     };
     query?: never;
-    url: '/api/v1/taxi/passenger-options/{id}';
+    url: '/api/v1/taxi/dynamic-options/{id}';
 };
 
-export type TaxiCatalogControllerUpdatePassengerOptionV1Errors = {
+export type TaxiCatalogControllerUpdateDynamicOptionV1Errors = {
     /**
-     * Invalid count
+     * Invalid label or value
      */
     400: ApiErrorDto;
     /**
@@ -3156,22 +3256,18 @@ export type TaxiCatalogControllerUpdatePassengerOptionV1Errors = {
      */
     403: ApiErrorDto;
     /**
-     * Option not found
+     * Dynamic option not found
      */
     404: ApiErrorDto;
-    /**
-     * Passenger option already exists
-     */
-    409: ApiErrorDto;
 };
 
-export type TaxiCatalogControllerUpdatePassengerOptionV1Error = TaxiCatalogControllerUpdatePassengerOptionV1Errors[keyof TaxiCatalogControllerUpdatePassengerOptionV1Errors];
+export type TaxiCatalogControllerUpdateDynamicOptionV1Error = TaxiCatalogControllerUpdateDynamicOptionV1Errors[keyof TaxiCatalogControllerUpdateDynamicOptionV1Errors];
 
-export type TaxiCatalogControllerUpdatePassengerOptionV1Responses = {
-    200: TaxiPassengerOptionDto;
+export type TaxiCatalogControllerUpdateDynamicOptionV1Responses = {
+    200: TaxiDynamicOptionDto;
 };
 
-export type TaxiCatalogControllerUpdatePassengerOptionV1Response = TaxiCatalogControllerUpdatePassengerOptionV1Responses[keyof TaxiCatalogControllerUpdatePassengerOptionV1Responses];
+export type TaxiCatalogControllerUpdateDynamicOptionV1Response = TaxiCatalogControllerUpdateDynamicOptionV1Responses[keyof TaxiCatalogControllerUpdateDynamicOptionV1Responses];
 
 export type TaxiCatalogControllerListDriversV1Data = {
     body?: never;

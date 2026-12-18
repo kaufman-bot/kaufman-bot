@@ -2,9 +2,10 @@
 
 ## Rule
 
-Backend services in `backend/src/services/` are separated by
-**responsibility**, not by domain name. Two kinds of services exist and
-must not be merged:
+Backend services live in `backend/src/crud/services/` (entity CRUD
+services on the generic stack) and `backend/src/domain/services/`
+(use-case services) and are separated by **responsibility**, not by
+domain name. Two kinds of services exist and must not be merged:
 
 1. **Entity-CRUD services** — plain persistence on a single Prisma
    model: `list / get / update / remove`. They know nothing about
@@ -46,45 +47,27 @@ inside a use-case service.
 | Chat history, send message, button callback             | `ChatService`          | `UsersService`                        |
 | Plugin dispatch (BOT_PLUGINS token aggregation)         | `BotPluginsService`    | `ChatService`                         |
 
-## Validation constants live next to the flow that uses them
+## Validation enters through a Zod schema
 
-- `EMAIL_REGEX`, `MIN_PASSWORD_LENGTH`, `DEFAULT_KEY_NAME` are declared
-  in the file that consumes them (`auth.service.ts`, `api-keys.service.ts`)
-  or, if they truly cross services, under `backend/src/constants/`.
-- Do not scatter shared validation into a global helper until at least
-  two callers exist.
+- A service validates/normalizes its input on the public method
+  boundary via a schema from `backend/src/schemas/`
+  (`parseOrThrow(schema, value, ERROR_CODES.X)`) — never via private
+  `normalize*`/`require*` copies (see `zod-validation`).
+- Value constants shared by two or more files (limits, regex, masks,
+  busy-status lists) live in `backend/src/constants/<домен>.constants.ts`
+  (see `shared-code-placement`).
+- Failures are domain errors from `errors/` —
+  `new NotFoundError(ERROR_CODES.X, ERROR_MESSAGES.X)` — mapped to HTTP
+  statuses by the global filter, never `BadRequestException` in a
+  service (see `domain-errors`).
 
 ## Registration in `AppModule`
 
-Every service is a plain provider in `backend/src/app.module.ts`:
-
-```ts
-@Module({
-  // ...
-  controllers: [
-    /* controllers in dependency order */
-  ],
-  providers: [
-    PrismaService,
-    SeedService,
-    AuthService,
-    UsersService,
-    ApiKeysService,
-    ChatService,
-    ChatEventsService,
-    MockBotService,
-    ButtonPresetsService,
-    BotPluginsService,
-    // ... plugin classes and the BOT_PLUGINS useFactory aggregator
-  ],
-})
-export class AppModule {}
-```
-
-There is **exactly one** Nest module in the project — `AppModule`
-itself. See the `backend-module-topology` skill for the full rule and
-for how wrapper modules (`PrismaModule`, `SeedModule`) are being phased
-out.
+Every service is a plain provider in `backend/src/app.module.ts` —
+see `backend-module-topology` for the canonical snippet, the
+`APP_FILTER` global-filter registration and the `BOT_PLUGINS`
+useFactory aggregator. There is **exactly one** Nest module in the
+project — `AppModule` itself.
 
 ## Adding a new feature
 
@@ -117,7 +100,7 @@ Before adding a service method:
 
 ```bash
 # Where does this method name already appear?
-grep -RnE 'class (Auth|Users|ApiKeys|Chat|MockBot|ButtonPresets|BotPlugins)Service' backend/src/services
+grep -RnE 'class (Auth|Users|ApiKeys|Chat|MockBot|ButtonPresets|BotPlugins)Service' backend/src/crud/services backend/src/domain/services
 ```
 
 If you are about to add `createX` / `listX` / `updateX` / `removeX`, the
@@ -128,13 +111,15 @@ flow service (or create a new one).
 
 ## Related files
 
-| File                                              | Role                                                  |
-| ------------------------------------------------- | ----------------------------------------------------- |
-| `backend/src/services/auth.service.ts`            | Reference use-case service (`register`, `profile`)    |
-| `backend/src/services/users.service.ts`           | Reference entity-CRUD service (list/get/patch/remove) |
-| `backend/src/services/api-keys.service.ts`        | Reference entity-CRUD service for keys                |
-| `backend/src/services/chat.service.ts`            | Reference use-case service with cross-entity work     |
-| `backend/src/services/mock-bot.service.ts`        | Reference use-case (operator reply with buttons)      |
-| `backend/src/services/button-presets.service.ts`  | Reference entity-CRUD with owner-scope                |
-| `backend/src/app.module.ts`                       | Sole Nest module; provider list                       |
-| `.agents/skills/backend-module-topology/SKILL.md` | Companion rule: one module, BACKLOG for debt          |
+| File                                                  | Role                                                  |
+| ----------------------------------------------------- | ----------------------------------------------------- |
+| `backend/src/domain/services/auth.service.ts`         | Reference use-case service (`register`, `profile`)    |
+| `backend/src/crud/services/users.service.ts`          | Reference entity-CRUD service (list/get/patch/remove) |
+| `backend/src/crud/services/api-keys.service.ts`       | Reference entity-CRUD service for keys                |
+| `backend/src/domain/services/chat.service.ts`         | Reference use-case service with cross-entity work     |
+| `backend/src/domain/services/mock-bot.service.ts`     | Reference use-case (operator reply with buttons)      |
+| `backend/src/crud/services/button-presets.service.ts` | Reference entity-CRUD with owner-scope                |
+| `backend/src/app.module.ts`                           | Sole Nest module; provider list                       |
+| `.agents/skills/backend-module-topology/SKILL.md`     | Companion rule: one module, BACKLOG for debt          |
+| `.agents/skills/zod-validation/SKILL.md`              | Companion rule: schema entry points                   |
+| `.agents/skills/domain-errors/SKILL.md`               | Companion rule: domain errors from services           |

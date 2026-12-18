@@ -2,6 +2,7 @@
 # Мутационная проверка tests/ops-scripts/run-tests.sh.
 #
 # Возвращает по одному уже исправленному дефекту (вечное ожидание healthcheck,
+# вечное ожидание адреса туннеля, выдача протухшего tuna-адреса за новый,
 # `git add` всей директории, молчаливое игнорирование падения форматтера,
 # ссылка на несуществующий npm-скрипт) и требует, чтобы суита на него упала.
 #
@@ -17,19 +18,28 @@ trap 'rm -rf "$WORK"' EXIT
 
 # файлы, которые копируются в скелет репозитория для прогона
 FILES=(start-dev.sh start-prod.sh stop-dev.sh stop-prod.sh scripts/docker-health.sh
-       .husky/pre-commit package.json backend/package.json frontend/package.json)
+       scripts/dev-tunnel-access.sh .husky/pre-commit package.json backend/package.json
+       frontend/package.json)
 
 # мутации: <имя> <файл> <хороший блок> <плохой блок>
 MUT_NAMES=('ожидание healthcheck без лимита (вечный цикл)'
+           'ожидание адреса туннеля без лимита (вечный цикл)'
+           'адрес прошлого tuna выдаётся как новый'
            'pre-commit стейджит всю директорию, а не staged-файлы'
            'pre-commit молча игнорирует падение prettier'
            'root format ссылается на удалённый npm-скрипт')
-MUT_FILES=('scripts/docker-health.sh' '.husky/pre-commit' '.husky/pre-commit' 'frontend/package.json')
+MUT_FILES=('scripts/docker-health.sh' 'scripts/dev-tunnel-access.sh'
+           'scripts/dev-tunnel-access.sh' '.husky/pre-commit' '.husky/pre-commit'
+           'frontend/package.json')
 MUT_GOOD=('for ((i = 0; i < tries; i++)); do'
+          'for ((i = 0; i < tries; i++)); do'
+          'case "$known" in'
           'git add -- "${files[@]}"'
           'set -euo pipefail'
           '    "format": "prettier --write \"src/**/*.ts\" \"src/**/*.html\" \"src/**/*.css\"",')
 MUT_BAD=('while :; do'
+         'while :; do'
+         'case "" in'
          'git add -- "$pkg/"'
          'set +e'
          '')

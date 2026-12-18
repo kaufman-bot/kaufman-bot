@@ -37,7 +37,7 @@
         ]
       : []),
   ],
-  controllers: [TimeController, HealthController, AuthController, ApiKeysController, AdminUsersController, ChatController, MockBotController, ButtonPresetsController, TelegramBotsController, TelegramLaunchController, TelegramWebhookController, TaxiCatalogController, TaxiOrdersController, TaxiPriceMatrixController],
+  controllers: [TimeController, HealthController, AuthController, ApiKeysController, AdminUsersController, AdminUserTargetController, ChatController, MockBotController, ButtonPresetsController, TelegramBotsController, TelegramLaunchController, TelegramWebhookController, TaxiCatalogController, TaxiOrdersController, TaxiPriceMatrixController, TaxiPricingController],
   providers: [
     ApiKeysService,
     AuthService,
@@ -51,10 +51,20 @@
     TelegramBindingService,
     TelegramBridgeService,
     TelegramWebhookService,
+    {
+      provide: BOT_WEBHOOK_SYNC_PORT,
+      useExisting: TelegramWebhookService, // crud→domain inversion port (D2)
+    },
     TaxiCarAssignmentService,
-    TaxiCatalogService,
+    TaxiCarsService,
+    TaxiCitiesService,
+    TaxiDynamicOptionsService,
+    TaxiDynamicStepsService,
+    TaxiDriversService,
+    TaxiExtraServicesService,
     TaxiOrdersService,
     TaxiPriceMatrixService,
+    TaxiPricingService,
     BotPluginsService,
     PingPongPlugin,
     TimePlugin,
@@ -73,7 +83,7 @@ export class AppModule {}
 Ключевые ограничения:
 
 - **Нельзя** плодить `@Module` в `backend/src/<feature>/`; новый сервис — это
-  класс в `services/` + строка в `providers[]`.
+  класс в `crud/services/` или `domain/services/` + строка в `providers[]`.
 - **Нельзя** регистрировать несколько `useClass` провайдеров одного токена —
   Nest хранит одну привязку на токен, и «массив стратегии» получается только
   через `useFactory` + `inject` (см. [pitfalls.md](pitfalls.md#nest-multi-provider)).
@@ -81,16 +91,52 @@ export class AppModule {}
   `ServeStaticModule` (prod) присутствуют в `imports[]`; новых wrapper-модулей
   не заводим.
 
+### 1.1. Карта зон: `crud/` и `domain/`
+
+Код бэкенда разложен на две зоны (design D1) поверх общей инфраструктуры в
+корне `src/` (`guards/`, `prisma/`, `constants/`, `utils/`, `interfaces/`,
+`schemas/`, `errors/`, `seed/`, `app.module.ts`, `main.ts`):
+
+- **`src/crud/`** — типовой entity-CRUD: `controllers/` (admin-users,
+  api-keys, button-presets, taxi-catalog, taxi-price-matrix, telegram-bots),
+  `services/`, `dto/`; здесь же живут общие для обеих зон контракты
+  `error.dto.ts` (ApiErrorDto) и `keyboard.dto.ts`.
+- **`src/domain/`** — логика и use-cases: `controllers/` (auth, chat, health,
+  mock-bot, taxi-orders, taxi-pricing, telegram-launch, telegram-webhook,
+  time, admin-user-target), `services/`, `dto/`, `interfaces/`, `plugins/`
+  (папка на плагин; диспетчер `bot-plugins.service.ts` и контракт — в корне).
+
+Правило зависимостей: **crud → domain запрещено, domain → crud разрешён**.
+Связки, конфликтовавшие с правилом, сняты так:
+
+- `TAXI_CAR_BUSY_STATUSES` живёт в инфраструктуре
+  [`src/constants/taxi.constants.ts`](../backend/src/constants/taxi.constants.ts),
+  а не в доменном сервисе назначения.
+- Доменная операция `PUT /api/v1/admin/users/:id/telegram-target` — в
+  отдельном доменном контроллере `AdminUserTargetController` (тот же префикс
+  `admin/users`, guard-конверт и прежний `operationId`; user-CRUD остаётся в
+  crud-контроллере).
+- Маршрут `POST /api/v1/taxi/price-matrix/auto-calc` — в доменном
+  `TaxiPricingController` на том же префиксе (см. раздел 2); crud-контроллер
+  матрицы держит только GET/PUT.
+- Fire-and-forget вебхук-синхронизация crud-контроллера ботов идёт через порт
+  [`src/interfaces/bot-webhook-port.interface.ts`](../backend/src/interfaces/bot-webhook-port.interface.ts)
+  (`BotWebhookSyncPort`); реализация — доменный `TelegramWebhookService`,
+  привязка `useExisting` в AppModule.
+- `operationId` переехавших операций зафиксирован явно (`@ApiOperation({
+operationId })` со старым значением), поэтому сгенерированный SDK и e2e-спеки
+  не меняются.
+
 ## 2. Слой сервисов
 
 Два вида сервисов, не смешиваются (полное правило —
 [`service-layer-split`](../.agents/skills/service-layer-split/SKILL.md)):
 
-| Вид                  | Примеры                                                                                                                                                                  | Ответственность                                             |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
-| **Entity-CRUD**      | `UsersService`, `ApiKeysService`, `ButtonPresetsService`, `TelegramBotsService`, `TaxiCatalogService`                                                                    | list/get/update/remove одного Prisma-без фоновой композиции |
-| **Use-case**         | `AuthService`, `ChatService`, `MockBotService`, `BotPluginsService`, `TelegramBindingService`, `TaxiPriceMatrixService`, `TaxiOrdersService`, `TaxiCarAssignmentService` | Мультисетевой сценарий: compose + side effects + валидация  |
-| **Инфраструктурный** | `ChatEventsService`, `PrismaService`, `SeedService`, `TelegramWebhookService`, `TelegramBridgeService`, `MessageChannelService`                                          | Шины, драйверы, bootstrap                                   |
+| Вид                  | Примеры                                                                                                                                                              | Ответственность                                             |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| **Entity-CRUD**      | `UsersService`, `ApiKeysService`, `ButtonPresetsService`, `TelegramBotsService`, `TaxiCatalogService`, `TaxiPriceMatrixService`                                      | list/get/update/remove одного Prisma-без фоновой композиции |
+| **Use-case**         | `AuthService`, `ChatService`, `MockBotService`, `BotPluginsService`, `TelegramBindingService`, `TaxiPricingService`, `TaxiOrdersService`, `TaxiCarAssignmentService` | Мультисетевой сценарий: compose + side effects + валидация  |
+| **Инфраструктурный** | `ChatEventsService`, `PrismaService`, `SeedService`, `TelegramWebhookService`, `TelegramBridgeService`, `MessageChannelService`                                      | Шины, драйверы, bootstrap                                   |
 
 Конкретные примеры:
 
@@ -119,16 +165,23 @@ export class AppModule {}
   имени/`HH:MM`/`count` → 409; город с подтверждёнными заказами не удаляется
   (400), черновики сбрасываются транзакционно; машина или водитель с заказом
   в `NEW`/`CONFIRMED` удалению не подлежат.
-- `TaxiPriceMatrixService` — use-case матрицы цен: `setPairPrice` upsert с
-  нормализацией пары (`fromCityId < toCityId`, симметрия по построению —
-  design D6), `autoCalc(price)` по километражу городов (design D5),
-  `pairPrice` — чтение цены для визарда.
+- `TaxiPriceMatrixService` (crud) — чтение/запись матрицы цен:
+  `setPairPrice` upsert с нормализацией пары (`fromCityId < toCityId`,
+  симметрия по построению — design D6), `pairPrice` — чтение цены для
+  визарда; хелперы `requirePrice`/`normalizePair` экспортируются для
+  доменного переиспользования.
+- `TaxiPricingService` (domain) — use-case авторасчёта `autoCalc(price)` по
+  километражу городов (design D5); маршрут — доменный
+  `TaxiPricingController` на том же префиксе `taxi/price-matrix` с прежним
+  `operationId`.
 - `TaxiCarAssignmentService.findFreeCar` — use-case подбора машины (design
-  D11): активность машины и водителя, `seats >= passengerCount`, покрытие
-  всех запрошенных `isCarFeature`-услуг, «свободна» = нет заказа в
-  `NEW`/`CONFIRMED`, best-fit (минимум достаточных мест, ничья — по времени
-  создания); работает и внутри транзакции вызывающего (подтверждение
-  визарда).
+  D11): активность машины и водителя, `seats >= passengerCount` (фильтр
+  опускается, когда живого ответа системного шага «Количество человек» нет —
+  D5), точное совпадение `color` из шага с флагом `affectsCarMatching`
+  (машина без цвета не совпадает никогда), покрытие всех запрошенных
+  `isCarFeature`-услуг, «свободна» = нет заказа в `NEW`/`CONFIRMED`, best-fit
+  (минимум достаточных мест, ничья — по времени создания); работает и внутри
+  транзакции вызывающего (подтверждение визарда).
 - `TaxiOrdersService` — список заказов для админки (дефолтный фильтр
   `NEW`+`CONFIRMED`, `DRAFT`-черновики визарда не отдаются, опциональный
   `?status=`) и смена статуса `PATCH`-ом с валидацией enum.
@@ -159,30 +212,30 @@ await app.listen(process.env.PORT ?? 3000);
 
 Итоговые маршруты:
 
-| Префикс                                                                                                   | Что                                                       |
-| --------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| `/api/v1/time`, `/api/v1/time/stream`                                                                     | SSE серверного времени (публичный)                        |
-| `/api/v1/health`                                                                                          | Health-check (публичный)                                  |
-| `/api/v1/auth/register`, `/auth/login`                                                                    | Публичные точки входа                                     |
-| `/api/v1/auth/me`, `PATCH /auth/me`                                                                       | Профиль по `x-api-key`                                    |
-| `/api/v1/api-keys*`                                                                                       | CRUD ключей владельца                                     |
-| `/api/v1/admin/users*`                                                                                    | Админ-эндпоинты под `AdminGuard`                          |
-| `/api/v1/chat/messages`, `chat/stream`                                                                    | Web-chat: история, отправка, SSE                          |
-| `/api/v1/chat/button-callbacks`                                                                           | Нажатие inline-кнопки (без эха, плагины-opt-in)           |
-| `/api/v1/mock-bot/*`                                                                                      | Консоль оператора (списки, reply, стрим)                  |
-| `/api/v1/mock-bot/presets*`                                                                               | CRUD button-presets с owner-scope                         |
-| `/api/v1/telegram/bots*`                                                                                  | CRUD Telegram-ботов с owner-scope                         |
-| `/api/v1/admin/users/:id/telegram-target`                                                                 | Назначение/сброс цели транспорта (ADMIN)                  |
-| `/api/v1/telegram/launch`                                                                                 | Deep-link привязки (AUTH, возвращает url+token)           |
-| `/api/telegram/webhook/:botId`                                                                            | Публичный приём Telegram-обновлений (VERSION_NEUTRAL)     |
-| `/swagger`                                                                                                | Swagger UI (без `/api/v1`)                                |
-| `/api/v1/taxi/cities`, `taxi/services`, `taxi/departure-slots`, `taxi/passenger-options`, `taxi/drivers*` | Справочники такси и водители с машинами (ADMIN)           |
-| `/api/v1/taxi/price-matrix*`                                                                              | Матрица цен: чтение, пара, авторасчёт (ADMIN)             |
-| `/api/v1/taxi/orders*`                                                                                    | Заказы такси: список (`?status=`) и смена статуса (ADMIN) |
+| Префикс                                                                        | Что                                                           |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------- |
+| `/api/v1/time`, `/api/v1/time/stream`                                          | SSE серверного времени (публичный)                            |
+| `/api/v1/health`                                                               | Health-check (публичный)                                      |
+| `/api/v1/auth/register`, `/auth/login`                                         | Публичные точки входа                                         |
+| `/api/v1/auth/me`, `PATCH /auth/me`                                            | Профиль по `x-api-key`                                        |
+| `/api/v1/api-keys*`                                                            | CRUD ключей владельца                                         |
+| `/api/v1/admin/users*`                                                         | Админ-эндпоинты под `AdminGuard`                              |
+| `/api/v1/chat/messages`, `chat/stream`                                         | Web-chat: история, отправка, SSE                              |
+| `/api/v1/chat/button-callbacks`                                                | Нажатие inline-кнопки (без эха, плагины-opt-in)               |
+| `/api/v1/mock-bot/*`                                                           | Консоль оператора (списки, reply, стрим)                      |
+| `/api/v1/mock-bot/presets*`                                                    | CRUD button-presets с owner-scope                             |
+| `/api/v1/telegram/bots*`                                                       | CRUD Telegram-ботов с owner-scope                             |
+| `/api/v1/admin/users/:id/telegram-target`                                      | Назначение/сброс цели транспорта (ADMIN)                      |
+| `/api/v1/telegram/launch`                                                      | Deep-link привязки (AUTH, возвращает url+token)               |
+| `/api/telegram/webhook/:botId`                                                 | Публичный приём Telegram-обновлений (VERSION_NEUTRAL)         |
+| `/swagger`                                                                     | Swagger UI (без `/api/v1`)                                    |
+| `/api/v1/taxi/cities`, `taxi/services`, `taxi/dynamic-steps*`, `taxi/drivers*` | Справочники такси, шаги визарда и водители с машинами (ADMIN) |
+| `/api/v1/taxi/price-matrix*`                                                   | Матрица цен: чтение, пара, авторасчёт (ADMIN)                 |
+| `/api/v1/taxi/orders*`                                                         | Заказы такси: список (`?status=`) и смена статуса (ADMIN)     |
 
 **Прокси фронта.** `frontend/proxy.conf.json` перенаправляет `/api` на
 `http://localhost:3000`; базовый URL хранится в
-[`frontend/src/app/dashboard.service.ts`](../frontend/src/app/dashboard.service.ts)
+[`frontend/src/app/domain/dashboard/dashboard.service.ts`](../frontend/src/app/domain/dashboard/dashboard.service.ts)
 как `API_V1 = '/api/v1'` и прокидывается в `HttpClient` / `EventSource`.
 Абсолютный `http://localhost:3000/...` во фронтенде **запрещён** — он ломает
 прод, где SPA живёт на том же порту, что и API.
@@ -262,24 +315,24 @@ e2e-тесты (ActivityHelper поверх SDK)
 Только через `prisma migrate` (см.
 [`prisma-migrations-only`](../.agents/skills/prisma-migrations-only/SKILL.md)).
 
-| Модель                 | Назначение                                                                                                                                                                                                                                                                 |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `User`                 | `email` unique, `password` (scrypt-hex), `role` enum, `isActive`, **`timezone`** (IANA или null → UTC), **`language`** (enum `en`/`ru`, default `en`)                                                                                                                      |
-| `ApiKey`               | `key` unique, `name`, `isActive`, `expiresAt?`, FK → `User` (`onDelete: Cascade`)                                                                                                                                                                                          |
-| `Conversation`         | `userId` unique — один диалог на пользователя, FK → `User` (`onDelete: Cascade`)                                                                                                                                                                                           |
-| `Message`              | `conversationId`, `senderRole` (`USER`/`BOT`), `kind` (`TEXT`/`BUTTON`), `content`, **`buttons: Json?`**, **снимок канала `channel`/`botName`/`operatorEmail`**, `readAt?`                                                                                                 |
-| `BotPluginTask`        | Outbox-строка: `messageId` unique, `status` enum `PENDING`/`PROCESSING`/`DONE`, индекс `[status, updatedAt]`                                                                                                                                                               |
-| `ButtonPreset`         | `ownerId` FK, `name`, `buttons: Json` — набор inline-кнопок, принадлежащий ADMIN-пользователю                                                                                                                                                                              |
-| `TelegramBot`          | `ownerId` FK → User (`onDelete: Cascade`), `name`, `botToken`, `botUsername?`, `isActive`, `webhookSecret` (cuid), `settings: Json?` — Telegram-бот оператора                                                                                                              |
-| `TelegramBindingToken` | `token` unique (крипто-случайный), `userId`, `telegramBotId`, `expiresAt`, `usedAt?` — одноразовый токен привязки chat                                                                                                                                                     |
-| `TaxiCity`             | Город маршрута: `name` unique, **`distanceKm`** (километраж от первой точки — вход авторасчёта цен, D5), `isActive`, `sortOrder`                                                                                                                                           |
-| `TaxiExtraService`     | Доп. услуга визарда: `name` unique, `surcharge`, **`isCarFeature`** — услуга-возможность машины (m-n `TaxiCar.features`); не-возможности подбор машины не ограничивают                                                                                                     |
-| `TaxiCityPrice`        | Цена unordered-пары городов, нормализованная (`fromCityId < toCityId`) — симметрична по построению (D6); cascade по обоим городам                                                                                                                                          |
-| `TaxiDepartureSlot`    | Слоты выезда `HH:MM` (unique)                                                                                                                                                                                                                                              |
-| `TaxiPassengerOption`  | Варианты количества пассажиров (`count` unique)                                                                                                                                                                                                                            |
-| `TaxiDriver`           | Водитель: `fullName`, `phone`, `isActive`; удаление каскадно сносит машины                                                                                                                                                                                                 |
-| `TaxiCar`              | Машина: `plate` unique, **`seats`** (обязательная вместимость для подбора, D11), `features` m-n → `isCarFeature`-услуги, cascade по водителю                                                                                                                               |
-| `TaxiOrder`            | Заказ такси и строка-автомат визарда: `status` (enum `DRAFT`/`NEW`/`CONFIRMED`/`COMPLETED`/`CANCELLED`), `draftStep`, `serviceIds`, `priceBase`/`priceTotal`, снимки (`fromCityName`/`toCityName`/`departureSlotLabel`/`serviceSnapshot`/`carSnapshot`), `carId` (SetNull) |
+| Модель                 | Назначение                                                                                                                                                                                                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `User`                 | `email` unique, `password` (scrypt-hex), `role` enum, `isActive`, **`timezone`** (IANA или null → UTC), **`language`** (enum `en`/`ru`, default `en`)                                                                                                                                                                               |
+| `ApiKey`               | `key` unique, `name`, `isActive`, `expiresAt?`, FK → `User` (`onDelete: Cascade`)                                                                                                                                                                                                                                                   |
+| `Conversation`         | `userId` unique — один диалог на пользователя, FK → `User` (`onDelete: Cascade`)                                                                                                                                                                                                                                                    |
+| `Message`              | `conversationId`, `senderRole` (`USER`/`BOT`), `kind` (`TEXT`/`BUTTON`), `content`, **`buttons: Json?`**, **снимок канала `channel`/`botName`/`operatorEmail`**, `readAt?`                                                                                                                                                          |
+| `BotPluginTask`        | Outbox-строка: `messageId` unique, `status` enum `PENDING`/`PROCESSING`/`DONE`, индекс `[status, updatedAt]`                                                                                                                                                                                                                        |
+| `ButtonPreset`         | `ownerId` FK, `name`, `buttons: Json` — набор inline-кнопок, принадлежащий ADMIN-пользователю                                                                                                                                                                                                                                       |
+| `TelegramBot`          | `ownerId` FK → User (`onDelete: Cascade`), `name`, `botToken`, `botUsername?`, `isActive`, `webhookSecret` (cuid), `settings: Json?` — Telegram-бот оператора                                                                                                                                                                       |
+| `TelegramBindingToken` | `token` unique (крипто-случайный), `userId`, `telegramBotId`, `expiresAt`, `usedAt?` — одноразовый токен привязки chat                                                                                                                                                                                                              |
+| `TaxiCity`             | Город маршрута: `name` unique, **`distanceKm`** (километраж от первой точки — вход авторасчёта цен, D5), `isActive`, `sortOrder`                                                                                                                                                                                                    |
+| `TaxiExtraService`     | Доп. услуга визарда: `name` unique, `surcharge`, **`isCarFeature`** — услуга-возможность машины (m-n `TaxiCar.features`); не-возможности подбор машины не ограничивают                                                                                                                                                              |
+| `TaxiCityPrice`        | Цена unordered-пары городов, нормализованная (`fromCityId < toCityId`) — симметрична по построению (D6); cascade по обоим городам                                                                                                                                                                                                   |
+| `TaxiDynamicStep`      | Шаг визарда: `title`, `affectsCarMatching` (булев — влияет ли выбор варианта на автоподбор), `isActive`, `sortOrder`, `systemKey` (`'SLOT'`/`'PAX'`/null — защищённые системные шаги, DELETE → 409)                                                                                                                                 |
+| `TaxiDynamicOption`    | Вариант шага: `label`, `value` (число пассажиров — обязательное положительное только на PAX), `isActive`, `sortOrder`, FK → шаг (`Cascade`)                                                                                                                                                                                         |
+| `TaxiDriver`           | Водитель: `fullName`, `phone`, `isActive`; удаление каскадно сносит машины                                                                                                                                                                                                                                                          |
+| `TaxiCar`              | Машина: `plate` unique, **`seats`** (обязательная вместимость для подбора, D11), `features` m-n → `isCarFeature`-услуги, cascade по водителю                                                                                                                                                                                        |
+| `TaxiOrder`            | Заказ такси и строка-автомат визарда: `status` (enum `DRAFT`/`NEW`/`CONFIRMED`/`COMPLETED`/`CANCELLED`), `draftStep`, `serviceIds`, **`dynamicChoices: Json?`** (ответы динамических шагов), `priceBase`/`priceTotal`, снимки (`fromCityName`/`toCityName`/`departureSlotLabel`/`serviceSnapshot`/`carSnapshot`), `carId` (SetNull) |
 
 Ключевые semantics:
 
@@ -304,15 +357,18 @@ e2e-тесты (ActivityHelper поверх SDK)
 - **`BotPluginTask`** — транзакционный outbox. Создаётся в той же
   `prisma.$transaction`, что и `Message(USER)` любого `kind`, и закрывается в
   той же транзакции, что и `Message(BOT)`.
-- **`TaxiOrder` — и заказ, и строка-автомат визарда**: `status: DRAFT` с
-  `draftStep` — курсор визарда, `serviceIds` — черновой набор услуг; при
+- **`TaxiOrder` — и заказ, и строка-автомат визарда**: `status: DRAFT` со
+  строковым `draftStep` — курсор визарда (`'from' | 'to' | 'dyn:<stepId>' |
+'svc' | 'confirm'`), `serviceIds` — черновой набор услуг, `dynamicChoices`
+  — ответы динамических шагов; при
   подтверждении строка переходит в `NEW` и фиксирует снимки (имена городов,
-  слот, услуги с наценками, машина, цены), поэтому последующие правки
-  словарей не переписывают прошлые заказы.
+  подпись слота и количество пассажиров из ответов системных шагов, услуги с
+  наценками, ответы динамических шагов, машина, цены), поэтому последующие
+  правки словарей и шагов не переписывают прошлые заказы.
 - **Занятость машины такси** — `carId` держится заказами `NEW`/`CONFIRMED`
   (`TAXI_CAR_BUSY_STATUSES`); `COMPLETED`/`CANCELLED` освобождают машину
-  автоматически. `carId`/`departureSlotId` — `SetNull`: дисплей опирается на
-  снимки, `fromCity`/`toCity` — `Restrict` (город с подтверждёнными заказами
+  автоматически. `carId` — `SetNull`: дисплей опирается на снимки,
+  `fromCity`/`toCity` — `Restrict` (город с подтверждёнными заказами
   не удалить, черновики сбрасываются транзакционно).
 - **`onDelete: Cascade`** — на `ApiKey.user`, `Message.conversation`,
   `BotPluginTask.message`, `ButtonPreset.owner`, `TaxiCar.driver`,
@@ -325,7 +381,7 @@ e2e-тесты (ActivityHelper поверх SDK)
 
 - Интерфейс
   `BotPlugin { name; handlesCallbacks?; canHandle(content, kind); handle({user, content, kind}) }`
-  — [`backend/src/plugins/bot-plugin.interface.ts`](../backend/src/plugins/bot-plugin.interface.ts).
+  — [`backend/src/domain/plugins/bot-plugin.interface.ts`](../backend/src/domain/plugins/bot-plugin.interface.ts).
   Ответ — `BotPluginReply` (`string` или `{ text, buttons }`, когда ответ несёт
   inline-клавиатуру; объектная форма может нести `editLast: true` —
   «обнови последнее BOT-сообщение вместо добавления нового»).
@@ -337,7 +393,7 @@ e2e-тесты (ActivityHelper поверх SDK)
 - DI-токен `BOT_PLUGINS = Symbol('BOT_PLUGINS')` предоставляется **один раз**
   через `useFactory` + `inject` (порядок = приоритет).
 - Диспетчер `BotPluginsService` —
-  [`backend/src/plugins/bot-plugins.service.ts`](../backend/src/plugins/bot-plugins.service.ts).
+  [`backend/src/domain/plugins/bot-plugins.service.ts`](../backend/src/domain/plugins/bot-plugins.service.ts).
 
 Поток `dispatchAndReply(conversationId, user, content, messageId, kind)`:
 
@@ -350,8 +406,9 @@ PROCESSING)` — cluster-safe захват; `count === 0` → задача уж�
    - ошибка плагина → `Logger.error` + `completeTask(messageId)` **без reply**
      (изоляция — падающий плагин не влияет на пользователя и не ретраится);
    - успех → ответ проходит `prepareReply` (текст после trim обязан непустым,
-     кнопки — те же `validateButtons`/`normalizeButtons`, что и клавиатуры
-     оператора); невалидный ответ = `Logger.error` + закрытая задача **без
+     кнопки — тот же `buttonsSchema`, что и клавиатуры оператора
+     (`parseOrThrow(buttonsSchema, ...)`)); невалидный ответ = `Logger.error` +
+     закрытая задача **без
      сообщения**, частичных ответов не бывает;
    - валидный → `$transaction` + `botPluginTask.updateMany(PROCESSING → DONE)`;
      тело транзакции зависит от `editLast`: без него — `message.create(
@@ -380,7 +437,7 @@ senderRole=BOT, content, buttons)`, с ним — обновление посл�
 `sendMessage`, и `submitButtonCallback`):
 
 ```ts
-// backend/src/services/chat.service.ts
+// backend/src/domain/services/chat.service.ts
 const message = await this.createMessageWithTask({
   conversationId,
   senderRole: MessageSenderRole.USER,
@@ -402,7 +459,8 @@ this.prisma.$transaction(async (tx) => {
 
 Добавление нового плагина:
 
-1. Класс `backend/src/plugins/<name>.plugin.ts` + юнит-тест рядом.
+1. Папка `backend/src/domain/plugins/<name>/` — класс `BotPlugin` + юнит-тест
+   рядом (сервис, нужный только этому плагину, живёт там же).
 2. Провайдер в `AppModule.providers`.
 3. Элемент `inject`-списка в `BOT_PLUGINS`-`useFactory` (позиция = приоритет).
 4. `handlesCallbacks = true` — только если плагин правда реагирует на нажатия
@@ -410,7 +468,7 @@ this.prisma.$transaction(async (tx) => {
 5. `ChatService` и `BotPluginsService` **не трогаем**.
 
 `SettingsPlugin`
-([`backend/src/plugins/settings.plugin.ts`](../backend/src/plugins/settings.plugin.ts))
+([`backend/src/domain/plugins/settings/settings.plugin.ts`](../backend/src/domain/plugins/settings/settings.plugin.ts))
 — первый плагин с `handlesCallbacks = true`: `/settings` рендерит экран
 настроек с кнопками поддерживаемых языков (текущий помечен `✓ `), а нажатие
 `settings:language:<en|ru>` сохраняет язык и подтверждает смену уже на новом
@@ -425,29 +483,49 @@ recovery-sweep), поэтому HTTP-отклик нажатия остаётс�
 остальных строк отложен, см. [`../BACKLOG.md`](../BACKLOG.md).
 
 `TaxiPlugin`
-([`backend/src/plugins/taxi.plugin.ts`](../backend/src/plugins/taxi.plugin.ts))
+([`backend/src/domain/plugins/taxi/taxi.plugin.ts`](../backend/src/domain/plugins/taxi/taxi.plugin.ts))
 — второй плагин с `handlesCallbacks = true` и первый плагин-визард: `/taxi`
-стартует (или продолжает) конечный автомат из 6 шагов поверх `DRAFT`-строки
-`TaxiOrder` (design D4 — `draftStep` это курсор), поэтому недооформленный
+стартует (или продолжает) конечный автомат поверх `DRAFT`-строки
+`TaxiOrder` (design D4 — строковый `draftStep` это курсор
+`'from' | 'to' | 'dyn:<stepId>' | 'svc' | 'confirm'`), поэтому недооформленный
 заказ переживает рестарт, а повторный `/taxi` продолжает с сохранённого шага.
-Кнопки `taxi:from/to/slot/pax/svc/done/confirm/cancel` ведут черновик; шаги
-1–5 пагинируются по 8 пунктов (`taxi:page:<n>` с клэмпом страниц,
+Активная последовательность вычисляется на каждом рендере: откуда → куда →
+активные динамические шаги (сортировка `sortOrder`, затем `title`; шаг без
+активных вариантов непроходим как отключённый) → услуги → подтверждение, поэтому
+правки админа применяются на лету, а «Шаг N/M» считается из
+последовательности (заголовок динамического шага — админский контент без
+перевода). Ответы шагов живут в `dynamicChoices` черновика (upsert по шагу;
+легаси-зеркала `passengerCount`/`departureSlotLabel` пересчитываются из
+выборов), нажатие варианта — `taxi:opt:<optionId>` (≤ 64 байта Telegram);
+кнопки `taxi:from/to/svc/done/confirm/back/page/cancel` ведут черновик,
+устаревшие нажатия (другой шаг, отключённый вариант/шаг, легаси-payload-ы
+`taxi:slot`/`taxi:pax`) отвечают репликой «визард не активен». Курсор
+удалённого/отключённого шага ре-анкерится при первом рендере: первый
+неотвеченный динамический шаг, иначе услуги (с записью в БД). «Назад»
+(страница 1 шагов ≥ 2) откатывает курсор на шаг назад; возврат на
+динамический шаг сбрасывает его ответ, на фиксированный — сохраняет поля;
+повторный выбор сбрасывает нижестоящие ответы (`serviceIds` включая).
+Шаги-словари пагинируются по 8 пунктов (`taxi:page:<n>` с клэмпом страниц,
 `taxi:svc:<id>:<page>` несёт страницу toggle-а) — словарь любого размера
 укладывается в лимит `MAX_BUTTONS = 12`. Навигационные ветки (шаги, страницы,
 toggle услуг, «Готово») возвращают `editLast: true` — визард живёт одним
 переписываемым «пузырём» (SSE-события несут `edited`/`messageId`), терминальные
 реплики (отказы, «визард не активен», `taxi:cancel`) приходят новыми
-сообщениями; на шагах ≥ 2 рисуется «Назад»: страница > 1 — предыдущая порция
-(`taxi:page:<n-1>`), страница 1 — `taxi:back` с откатом `draftStep` на шаг
-назад (поля сохраняются, повторный выбор сбрасывает нижестоящие).
+сообщениями.
 Подтверждение одной транзакцией
 считает цену пары (`TaxiPriceMatrixService.pairPrice`), наценки услуг и
-подбирает машину (`TaxiCarAssignmentService.findFreeCar`, design D11): нет
+подбирает машину (`TaxiCarAssignmentService.findFreeCar` — вместимость только
+по живому PAX-ответу, цвет — по живому ответу шага с флагом
+`affectsCarMatching`, design D5/D11): нет
 цены или свободной машины — отказ-реплика с сохранением черновика (после
-освобождения машины повторное «Подтвердить» завершает заказ); `taxi:cancel`
-удаляет черновик, устаревшие кнопки отвечают репликой «визард не активен».
-Все ветки возвращают `BotPluginReply` и не throw; тексты — та же таблица
-`{ en, ru }`, что у SettingsPlugin.
+освобождения машины повторное «Подтвердить» завершает заказ); в заказ
+фиксируются снимки (города, `departureSlotLabel`/`passengerCount` из
+легаси-зеркал, услуги, `dynamicChoices`, машина, цены), поэтому последующие
+правки словарей и шагов не переписывают прошлые заказы, а сводка
+подтверждения строится строками «заголовок шага: подпись варианта».
+`taxi:cancel`
+удаляет черновик. Все ветки возвращают `BotPluginReply` и не throw; тексты —
+та же таблица `{ en, ru }`, что у SettingsPlugin.
 
 Автообнаружение плагинов (без правки `app.module.ts`) отложено — см.
 [`../BACKLOG.md`](../BACKLOG.md).
@@ -455,7 +533,7 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
 ## 8. SSE и шины событий
 
 - `ChatEventsService`
-  ([`backend/src/services/chat-events.service.ts`](../backend/src/services/chat-events.service.ts)) —
+  ([`backend/src/domain/services/chat-events.service.ts`](../backend/src/domain/services/chat-events.service.ts)) —
   тонкая обёртка над RxJS `Subject`. Публикует `ChatEvent` в `next()`,
   подписывается через `asObservable()`+`filter`.
 - `ChatController.@Sse('stream')` маппит события в `MessageEvent` и
@@ -475,7 +553,7 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
 
 ## 9. Telegram Bridge (двусторонний мост)
 
-[`backend/src/services/telegram-bridge.service.ts`](../backend/src/services/telegram-bridge.service.ts)
+[`backend/src/domain/services/telegram-bridge.service.ts`](../backend/src/domain/services/telegram-bridge.service.ts)
 — инфраструктурный сервис, связывающий внутренний chat-движок с Telegram Bot API.
 
 **Поток вебхука:**
@@ -536,7 +614,23 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
 
 ## 11. Frontend-структура (Angular)
 
-Standalone-компоненты + `signal()` + `@if/@for`-контроль. Ключевые места:
+Standalone-компоненты + `signal()` + `@if/@for`-контроль. Код фронтенда
+разложен на две зоны (design D5) поверх инфраструктуры в корне `app/`
+(`navbar/`, `auth.guard.ts`, `auth.interceptor.ts`, `session.service.ts`,
+`utils/`, `app.routes.ts`):
+
+- **`src/app/crud/`** — типовые CRUD-страницы и их data-source: `taxi/`
+  (layout-шелл, страницы справочников cities/services/departure-slots/
+  passenger-options/drivers, [`taxi-catalog.service.ts`](../frontend/src/app/crud/taxi/taxi-catalog.service.ts)),
+  `telegram-bots-admin/`; здесь же общая обвязка hey-api SDK:
+  `sdk-client.ts` (клиент с x-api-key и 401→expire) и `sdk-error.ts`
+  (`unwrap` → `TaxiApiError` с человекочитаемым русским сообщением).
+- **`src/app/domain/`** — доменные экраны: `chat/`, `dashboard/`, `login/`,
+  `mock-bot/`, `taxi/` (страницы orders/prices, `taxi-pricing.service.ts`,
+  `taxi-orders.service.ts`). Домен переиспользует `crud/sdk-*` — правило
+  «domain → crud разрешён, crud → domain запрещено» то же, что на бэкенде.
+
+Ключевые места:
 
 - [`frontend/src/app/app.routes.ts`](../frontend/src/app/app.routes.ts) —
   `/login`, `/chat`, `/mock-bot`, `/telegram-bots`, `/taxi` (админ-раздел
@@ -553,10 +647,12 @@ Standalone-компоненты + `signal()` + `@if/@for`-контроль. Кл
   `reconnected` и refetch истории.
 - `MockBotService`, `ButtonPresetsService` — консоль оператора: переключение
   между пользователями, reply с кнопками, CRUD пресетов.
-- `TaxiService`
-  ([`frontend/src/app/taxi-admin/taxi.service.ts`](../frontend/src/app/taxi-admin/taxi.service.ts)) —
-  обёртка SDK домена такси для страниц `/taxi` (справочники, матрица цен,
-  заказы).
+- Сервисы зоны такси: [`crud/taxi/taxi-catalog.service.ts`](../frontend/src/app/crud/taxi/taxi-catalog.service.ts) —
+  data-source справочников (сигналы + CRUD) для страниц `/taxi`;
+  [`domain/taxi/taxi-pricing.service.ts`](../frontend/src/app/domain/taxi/taxi-pricing.service.ts) —
+  матрица цен, `setPairPrice`, `autoCalc`;
+  [`domain/taxi/taxi-orders.service.ts`](../frontend/src/app/domain/taxi/taxi-orders.service.ts) —
+  ордера со статусами через patch-in-place.
 - `utils/message-identity.ts` — общий для `/chat` и `/mock-bot` helper
   бейджей и цветов идентичности: ключ `bot:<name>` / `operator:<email>`,
   хэш → класс `msg-identity-0…7`; палитра — глобальные CSS-переменные в
@@ -567,7 +663,7 @@ Jest-тесты компонентов, Playwright-e2e — см. [`testing.md`](
 
 ## 11. Тестовый контур (краткий обзор)
 
-- **Backend unit** (`vitest`) — `backend/src/**/*.spec.ts`; 345 тестов на
+- **Backend unit** (`vitest`) — `backend/src/**/*.spec.ts`; 354 теста на
   момент написания документа.
 - **Backend e2e** — `backend/test/*.e2e-spec.ts` против **живого** бэкенда
   через сгенерированный OpenAPI SDK. 161 тест (15 файлов), без
@@ -584,8 +680,8 @@ Jest-тесты компонентов, Playwright-e2e — см. [`testing.md`](
 | [`backend/src/main.ts`](../backend/src/main.ts)                                                         | Bootstrap, prefix, versioning, Swagger               |
 | [`backend/src/api-version.ts`](../backend/src/api-version.ts)                                           | `API_VERSION_V1`                                     |
 | [`backend/src/app.module.ts`](../backend/src/app.module.ts)                                             | Единственный Nest-модуль                             |
-| [`backend/src/plugins/*`](../backend/src/plugins)                                                       | BOT_PLUGINS, dispatcher, outbox sweep                |
-| [`backend/src/services/*`](../backend/src/services)                                                     | entity-CRUD + use-case сервисы                       |
+| [`backend/src/domain/plugins/*`](../backend/src/domain/plugins)                                         | BOT_PLUGINS, dispatcher, outbox sweep                |
+| [`backend/src/crud/services/*`, `backend/src/domain/services/*`](../backend/src/domain/services)        | entity-CRUD + use-case сервисы                       |
 | [`backend/src/guards/*`](../backend/src/guards)                                                         | ApiKeyGuard, AdminGuard                              |
 | [`backend/prisma/schema.prisma`](../backend/prisma/schema.prisma)                                       | Модель данных, enums, cascade                        |
 | [`backend/openapi-ts.config.ts`](../backend/openapi-ts.config.ts)                                       | Конфигурация генератора SDK                          |

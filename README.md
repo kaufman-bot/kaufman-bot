@@ -160,7 +160,7 @@ Angular SPA ─────HTTP─────▶ /api/v1 (NestJS) ──Prisma�
 - **Бот** — `ChatService` принимает сообщение (текст или нажатие кнопки) и в той же транзакции заводит outbox-задачу; `BotPluginsService` отдаёт её первому подходящему плагину и пишет ответ `BOT`; после рестарта sweep доводит незакрытые задачи. Ответ визарда может прийти правкой последнего пузыря (`editLast`), а не новым сообщением.
 - **Каналы доставки** — `MessageChannelService` одним резолвером решает, куда уходит реплика (только веб или веб + Telegram), и тем же решением пишется снимок `channel`/`botName` в строку сообщения — история и фактическая доставка не расходятся.
 - **Frontend** — Angular: дашборд, `/chat`, `/mock-bot`, `/telegram-bots` и раздел `/taxi`; в dev ходит в API через прокси `/api` (`frontend/proxy.conf.json`).
-- **Dev** — backend `:3000`, `ng serve` `:4200` и HTTPS-туннель tuna.am, который в dev поднимает сам backend при пустом `TELEGRAM_WEBHOOK_BASE_URL`; поднятый адрес попадает в логи backend (`Public base URL: …`).
+- **Dev** — backend `:3000`, `ng serve` `:4200` и HTTPS-туннель tuna.am, который в dev поднимает сам backend при пустом `TELEGRAM_WEBHOOK_BASE_URL`; поднятый адрес печатается и в логи backend (`Public base URL: …`), и в консоль `npm run start:dev` (строка `Tunnel: …`).
 - **Prod** — бэкенд раздаёт собранный фронтенд через `ServeStaticModule`: приложение, API и Swagger живут на одном порту `:3000`.
 - **Контракт** — DTO со Swagger-декораторами → `swagger.json` → типизированный SDK (`@hey-api/openapi-ts`) → e2e-тесты.
 
@@ -175,12 +175,14 @@ kaufman-bot/
 │   └── mcp.json            #   MCP-серверы для Qoder
 ├── .gitmodules             # Маппинг gitlink'а opwork/ на URL (без него любые
 │                           # `git submodule …` падают с exit 128)
-├── .agents/skills/         # Skills для AI-агента: контракт API, миграции, коммиты, README
+├── .agents/skills/         # Skills для AI-агента: контракт API, миграции, коммиты, стиль бэкенда, README
 ├── .github/workflows/
 │   ├── ci.yml              # Линт + сборка + unit-тесты backend/frontend на push в main
 │   └── e2e-prod.yml        # Ручной прогон: start:prod + e2e фронта и бэка + stop:prod
 ├── scripts/
-│   └── github-mcp-server.sh  # Обёртка запуска GitHub MCP-сервера в Docker
+│   ├── github-mcp-server.sh  # Обёртка запуска GitHub MCP-сервера в Docker
+│   ├── docker-health.sh      # Ожидание healthcheck контейнеров (сажает start-скрипты)
+│   └── dev-tunnel-access.sh  # Адрес dev-туннеля tuna в консоли `npm run start:dev`
 ├── docs/                   # Проектная память в репозитории: архитектура, окружение,
 │   ├── README.md           #   тестирование, pitfalls, решения — карта см. ниже
 │   ├── architecture.md
@@ -202,22 +204,25 @@ kaufman-bot/
 │   │   ├── schema.prisma # Схема базы данных
 │   │   └── migrations/   # Prisma-миграции
 │   ├── src/
-│   │   ├── constants/    # Общие константы (X_API_KEY)
-│   │   ├── controllers/  # REST-контроллеры: time, health, auth, api-keys, admin-users,
-│   │   │                 #   chat, mock-bot, button-presets, telegram-*, taxi-*
-│   │   ├── dto/          # DTO-классы со Swagger-декораторами
+│   │   ├── constants/    # Общие константы по доменам (auth, api-key, buttons,
+│   │   │                 #   button-presets, chat, taxi, telegram-bot)
+│   │   ├── crud/         # CRUD-зона: controllers/, dto/, services/ (users, api-keys,
+│   │   │                 #   button-presets, telegram-bots, справочники такси …)
+│   │   ├── domain/       # Доменная зона: controllers/ (use-case-маршруты), dto/,
+│   │   │                 #   interfaces/ (общие типы домена), services/ (auth, chat,
+│   │   │                 #   mock-bot, telegram-*, taxi-orders/pricing …) и plugins/ —
+│   │   │                 #   папка на плагин (ping-pong, time, settings, taxi);
+│   │   │                 #   диспетчер bot-plugins.service.ts и контракт — в корне
+│   │   ├── errors/       # Доменные ошибки: AppError + подклассы (400/401/403/404/409),
+│   │   │                 #   error-codes/error-messages, parseOrThrow, HttpExceptionFilter
+│   │   ├── schemas/      # Zod-схемы (валидация входа + DTO-мапперы), одна схема — файл
 │   │   ├── guards/       # ApiKeyGuard (x-api-key) и AdminGuard (роль ADMIN)
-│   │   ├── interfaces/   # SseMessageEvent, TelegramSender
-│   │   ├── plugins/      # BotPlugin-контракт, BotPluginsService (диспетчер + outbox sweep)
-│   │   │                 #   и сами плагины: ping-pong, time, settings, taxi
-│   │   ├── services/     # entity-CRUD (users, api-keys, chat, mock-bot, button-presets,
-│   │   │                 #   telegram-bots, taxi-catalog …) и use-case (auth, telegram-bridge,
-│   │   │                 #   taxi-orders, taxi-price-matrix, taxi-car-assignment …)
-│   │   ├── utils/        # Хелперы (хеширование, генерация ключей, клавиатуры, язык)
+│   │   ├── interfaces/   # Кросс-зонные типы: bot-webhook-port, sse-message-event, telegram-sender
+│   │   ├── utils/        # Хелперы (хеширование, генерация ключей, язык)
 │   │   ├── prisma/       # PrismaService и PrismaModule
 │   │   ├── seed/         # Seed-сервисы (админ, демо-пользователи, справочники такси)
 │   │   ├── generated/    # Сгенерированный Prisma Client (в .gitignore)
-│   │   ├── app.module.ts # Единственный Nest-модуль: контроллеры, провайдеры, BOT_PLUGINS
+│   │   ├── app.module.ts # Единственный Nest-модуль: контроллеры, провайдеры, BOT_PLUGINS, APP_FILTER
 │   │   └── main.ts       # Точка входа (Swagger + swagger.json)
 │   ├── test/
 │   │   ├── generated/    # OpenAPI SDK для e2e-тестов (npm run generate:openapi-ts)
@@ -231,12 +236,8 @@ kaufman-bot/
 │   │   ├── app/
 │   │   │   ├── app.routes.ts             # /login, /chat, /mock-bot, /telegram-bots, /taxi/*
 │   │   │   ├── session.service.ts        # сессия на signal + localStorage, переживает F5
-│   │   │   ├── dashboard.service.ts      # базовый URL /api/v1, health, время
-│   │   │   ├── chat.service.ts           # веб-чат + SSE /chat/stream
-│   │   │   ├── mock-bot.service.ts       # консоль оператора + SSE /mock-bot/stream
-│   │   │   ├── telegram-bots-admin.service.ts  # реестр ботов, цели транспорта
-│   │   │   ├── taxi-admin/               # страницы админки такси + taxi.service.ts
-│   │   │   ├── chat/ mock-bot/ navbar/ login/ dashboard/  # standalone-компоненты
+│   │   │   ├── crud/                     # CRUD-зона: справочники такси + layout, telegram-bots-admin, sdk-client/sdk-error
+│   │   │   ├── domain/                   # доменная зона: chat, mock-bot, dashboard, login, taxi orders/prices + их сервисы
 │   │   │   └── utils/                   # бейджи идентичности, разбор ошибок API
 │   │   └── proxy.conf.json  # Прокси /api на backend
 │   ├── e2e/                # Playwright-спеки (e2e против живого прод-стека)
@@ -340,6 +341,8 @@ npm run start:dev
 3. Ожидание healthcheck обоих сервисов
 4. Применение Prisma-миграций
 5. Запуск backend (порт 3000) и frontend (порт 4200) через PM2; dev-туннель управляется backend-ом (tuna.am, `DEV_TUNNEL_PORT`).
+6. Ожидание адреса dev-туннеля и печать `Tunnel: https://…` в этой же консоли
+   (`scripts/dev-tunnel-access.sh` читает `tuna tunnel list --json`).
 
 ### 4. Проверка MCP
 
@@ -424,6 +427,8 @@ npm run start:dev
 3. Ожидание healthcheck обоих сервисов
 4. Применение Prisma-миграций
 5. Запуск backend (порт 3000) и frontend (порт 4200) через PM2; dev-туннель управляется backend-ом (tuna.am, `DEV_TUNNEL_PORT`).
+6. Ожидание адреса dev-туннеля (до `DEV_TUNNEL_WAIT_TRIES` секунд) и его печать в
+   консоли запуска — строка `Tunnel: https://…`.
 
 **Остановка:**
 
@@ -441,12 +446,18 @@ npm run stop:dev
   `/mock-bot`, `/telegram-bots` и `/taxi` (админка такси)
 - Backend API: http://localhost:3000/api/v1
 - Swagger UI: http://localhost:3000/swagger
-- Туннель: адрес печатает сам backend при старте — `npx pm2 logs kaufman-bot-backend`
-  (или вывод `npm run start:dev`) содержит строки `Dev tunnel started at …`,
+- Туннель: адрес печатается прямо в консоли `npm run start:dev` — после старта
+  окружения скрипт ждёт появления активного туннеля в `tuna tunnel list --json`
+  (`scripts/dev-tunnel-access.sh`) и выводит
+  `Tunnel: https://…` с портом форварда и путём вебхука
+  `/api/telegram/webhook/<botId>`. Тот же блок пишет backend в свои логи —
+  `npx pm2 logs kaufman-bot-backend` содержит строки `Dev tunnel started at …`,
   `Public base URL: …`, `Dev tunnel forwards: … -> http://127.0.0.1:4200` и
   `Telegram webhook URL: …/api/telegram/webhook/<botId>`; dev-сервер разрешает
   хосты `*.ru.tuna.am` и `*.2na.am`. Хост выдаётся новый на каждый старт, поэтому
-  адрес берут только из логов.
+  адрес берут только из вывода запуска или из логов: адрес прошлого процесса tuna —
+  это мёртвый сайт, и консольный вывод исключает его по снимку туннелей, снятому
+  до `pm2 start`.
 
 **Реальный Telegram в dev.** `TELEGRAM_WEBHOOK_BASE_URL` оставлять **пустым**:
 backend сам поднимает tuna-туннель, сам логирует его адрес и best-effort
@@ -1196,7 +1207,7 @@ cd frontend && npm run test:e2e:dev
 
 Чат, консоль, реестр Telegram-ботов и раздел `/taxi` в Playwright не входят — их
 держат Jest-спеки компонентов (`chat`, `mock-bot`, `telegram-bots-admin`,
-`taxi-admin/*`, `session-restore`), а сквозные сценарии живут в backend-e2e. В
+`taxi/*`, `session-restore`), а сквозные сценарии живут в backend-e2e. В
 компонентных тестах в частности закреплены бейджи канала доставки (отправка и
 фактическая доставка), подпись оператора почтой, рендер inline-клавиатуры и
 правка пузыря на SSE-событии `edited` без дублирования сообщения.

@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { X_API_KEY } from '../constants/api-key.constants.js';
 import { ApiKey, User } from '../generated/prisma/client.js';
-import { ApiKeysService } from '../services/api-keys.service.js';
+import { ApiKeysService } from '../crud/services/api-keys.service.js';
 
 /** Request payload attached by the ApiKeyGuard after successful validation. */
 export interface AuthenticatedRequest {

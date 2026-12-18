@@ -17,7 +17,8 @@ context: |
   агента.
   .agents/skills, которые обязан применять агент при работе с кодом:
   prisma-migrations-only, controller-dto-swagger, service-layer-split,
-  backend-module-topology, e2e-fixture-hygiene, git-onboarding-commit,
+  backend-module-topology, zod-validation, domain-errors,
+  shared-code-placement, e2e-fixture-hygiene, git-onboarding-commit,
   readme-auto-update, openspec-*.
   E2E-тесты (`backend/test/*.e2e-spec.ts`) не должны изменять или удалять
   ничего из данных основного (засиженного) админа `admin@kaufman.bot`

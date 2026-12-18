@@ -1,46 +1,57 @@
 import { Module } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
-import { AdminUsersController } from './controllers/admin-users.controller.js';
-import { ApiKeysController } from './controllers/api-keys.controller.js';
-import { AuthController } from './controllers/auth.controller.js';
-import { ButtonPresetsController } from './controllers/button-presets.controller.js';
-import { ChatController } from './controllers/chat.controller.js';
-import { HealthController } from './controllers/health.controller.js';
-import { MockBotController } from './controllers/mock-bot.controller.js';
-import { TaxiCatalogController } from './controllers/taxi-catalog.controller.js';
-import { TaxiOrdersController } from './controllers/taxi-orders.controller.js';
-import { TaxiPriceMatrixController } from './controllers/taxi-price-matrix.controller.js';
-import { TelegramBotsController } from './controllers/telegram-bots.controller.js';
-import { TelegramLaunchController } from './controllers/telegram-launch.controller.js';
-import { TelegramWebhookController } from './controllers/telegram-webhook.controller.js';
-import { TimeController } from './controllers/time.controller.js';
-import { BOT_PLUGINS } from './plugins/bot-plugin.interface.js';
-import { BotPluginsService } from './plugins/bot-plugins.service.js';
-import { PingPongPlugin } from './plugins/ping-pong.plugin.js';
-import { SettingsPlugin } from './plugins/settings.plugin.js';
-import { TaxiPlugin } from './plugins/taxi.plugin.js';
-import { TimePlugin } from './plugins/time.plugin.js';
+import { AdminUsersController } from './crud/controllers/admin-users.controller.js';
+import { ApiKeysController } from './crud/controllers/api-keys.controller.js';
+import { ButtonPresetsController } from './crud/controllers/button-presets.controller.js';
+import { TaxiCatalogController } from './crud/controllers/taxi-catalog.controller.js';
+import { TaxiPriceMatrixController } from './crud/controllers/taxi-price-matrix.controller.js';
+import { TelegramBotsController } from './crud/controllers/telegram-bots.controller.js';
+import { ApiKeysService } from './crud/services/api-keys.service.js';
+import { ButtonPresetsService } from './crud/services/button-presets.service.js';
+import { TaxiCarsService } from './crud/services/taxi-cars.service.js';
+import { TaxiCitiesService } from './crud/services/taxi-cities.service.js';
+import { TaxiDriversService } from './crud/services/taxi-drivers.service.js';
+import { TaxiDynamicOptionsService } from './crud/services/taxi-dynamic-options.service.js';
+import { TaxiDynamicStepsService } from './crud/services/taxi-dynamic-steps.service.js';
+import { TaxiExtraServicesService } from './crud/services/taxi-extra-services.service.js';
+import { TaxiPriceMatrixService } from './crud/services/taxi-price-matrix.service.js';
+import { TelegramBotsService } from './crud/services/telegram-bots.service.js';
+import { UsersService } from './crud/services/users.service.js';
+import { AdminUserTargetController } from './domain/controllers/admin-user-target.controller.js';
+import { AuthController } from './domain/controllers/auth.controller.js';
+import { ChatController } from './domain/controllers/chat.controller.js';
+import { HealthController } from './domain/controllers/health.controller.js';
+import { MockBotController } from './domain/controllers/mock-bot.controller.js';
+import { TaxiOrdersController } from './domain/controllers/taxi-orders.controller.js';
+import { TaxiPricingController } from './domain/controllers/taxi-pricing.controller.js';
+import { TelegramLaunchController } from './domain/controllers/telegram-launch.controller.js';
+import { TelegramWebhookController } from './domain/controllers/telegram-webhook.controller.js';
+import { TimeController } from './domain/controllers/time.controller.js';
+import { BOT_PLUGINS } from './domain/plugins/bot-plugin.interface.js';
+import { BotPluginsService } from './domain/plugins/bot-plugins.service.js';
+import { PingPongPlugin } from './domain/plugins/ping-pong/ping-pong.plugin.js';
+import { SettingsPlugin } from './domain/plugins/settings/settings.plugin.js';
+import { TaxiCarAssignmentService } from './domain/plugins/taxi/taxi-car-assignment.service.js';
+import { TaxiPlugin } from './domain/plugins/taxi/taxi.plugin.js';
+import { TimePlugin } from './domain/plugins/time/time.plugin.js';
+import { AuthService } from './domain/services/auth.service.js';
+import { ChatEventsService } from './domain/services/chat-events.service.js';
+import { ChatService } from './domain/services/chat.service.js';
+import { DevTunnelService } from './domain/services/dev-tunnel.service.js';
+import { MessageChannelService } from './domain/services/message-channel.service.js';
+import { MockBotService } from './domain/services/mock-bot.service.js';
+import { TaxiOrdersService } from './domain/services/taxi-orders.service.js';
+import { TaxiPricingService } from './domain/services/taxi-pricing.service.js';
+import { TelegramBindingService } from './domain/services/telegram-binding.service.js';
+import { TelegramBridgeService } from './domain/services/telegram-bridge.service.js';
+import { TelegramWebhookService } from './domain/services/telegram-webhook.service.js';
+import { HttpExceptionFilter } from './errors/http-exception.filter.js';
+import { BOT_WEBHOOK_SYNC_PORT } from './interfaces/bot-webhook-port.interface.js';
 import { PrismaModule } from './prisma/index.js';
 import { SeedModule } from './seed/seed.module.js';
-import { ApiKeysService } from './services/api-keys.service.js';
-import { AuthService } from './services/auth.service.js';
-import { ButtonPresetsService } from './services/button-presets.service.js';
-import { ChatEventsService } from './services/chat-events.service.js';
-import { ChatService } from './services/chat.service.js';
-import { MessageChannelService } from './services/message-channel.service.js';
-import { MockBotService } from './services/mock-bot.service.js';
-import { TaxiCarAssignmentService } from './services/taxi-car-assignment.service.js';
-import { TaxiCatalogService } from './services/taxi-catalog.service.js';
-import { TaxiOrdersService } from './services/taxi-orders.service.js';
-import { TaxiPriceMatrixService } from './services/taxi-price-matrix.service.js';
-import { TelegramBindingService } from './services/telegram-binding.service.js';
-import { TelegramBotsService } from './services/telegram-bots.service.js';
-import { TelegramBridgeService } from './services/telegram-bridge.service.js';
-import { TelegramWebhookService } from './services/telegram-webhook.service.js';
-import { DevTunnelService } from './services/dev-tunnel.service.js';
-import { UsersService } from './services/users.service.js';
 
 export const { ObserveModule, ObserveInstrument } = createObserveModule();
 
@@ -80,6 +91,7 @@ const isProd = process.env.NODE_ENV === 'production';
     AuthController,
     ApiKeysController,
     AdminUsersController,
+    AdminUserTargetController,
     ChatController,
     MockBotController,
     ButtonPresetsController,
@@ -89,8 +101,12 @@ const isProd = process.env.NODE_ENV === 'production';
     TaxiCatalogController,
     TaxiOrdersController,
     TaxiPriceMatrixController,
+    TaxiPricingController,
   ],
   providers: [
+    // Global filter: maps domain AppError kinds to HTTP statuses with the
+    // verbatim message texts (design D3 of the backend-style-guide change).
+    { provide: APP_FILTER, useClass: HttpExceptionFilter },
     ApiKeysService,
     AuthService,
     ButtonPresetsService,
@@ -104,10 +120,22 @@ const isProd = process.env.NODE_ENV === 'production';
     TelegramBridgeService,
     DevTunnelService,
     TelegramWebhookService,
+    {
+      provide: BOT_WEBHOOK_SYNC_PORT,
+      // The crud TelegramBotsController triggers webhook maintenance through
+      // this port; the implementation is the domain bridge (design D2).
+      useExisting: TelegramWebhookService,
+    },
     TaxiCarAssignmentService,
-    TaxiCatalogService,
+    TaxiCarsService,
+    TaxiCitiesService,
+    TaxiDriversService,
+    TaxiDynamicOptionsService,
+    TaxiDynamicStepsService,
+    TaxiExtraServicesService,
     TaxiOrdersService,
     TaxiPriceMatrixService,
+    TaxiPricingService,
     // Bot plugins: each plugin is instantiated as its own provider and then
     // aggregated once under the shared BOT_PLUGINS token. Nest does not merge
     // several providers of one token into an array (the last one would win),

@@ -72,13 +72,24 @@ environment variable: DATABASE_URL`. `start-dev.sh` и `start-prod.sh`
 ```bash
 npm run install:all              # root + backend + frontend
 cp backend/.env.example backend/.env
-npm run start:dev                # = ./start-dev.sh
+npm run start:dev                # = ./start-dev.sh; в конце печатает `Tunnel: https://…`
 # backend :3000, frontend :4200 (ng serve + proxy /api), HTTPS-туннель tuna.am под управлением backend-а (dev только при пустом TELEGRAM_WEBHOOK_BASE_URL)
-npx pm2 logs kaufman-bot-backend   # здесь же — публичный адрес dev-туннеля
+npx pm2 logs kaufman-bot-backend   # тот же адрес в логах backend
 ```
 
-**Где смотреть адрес туннеля.** `DevTunnelService` при подъёме печатает строки
-уровня `log` (дефолт PM2/Nest их показывает):
+**Где смотреть адрес туннеля.** Адрес печатается в двух местах. В консоли
+`npm run start:dev` — `scripts/dev-tunnel-access.sh` после `pm2 start` ждёт
+появления активного туннеля на нашем порту в `tuna tunnel list --json` и выводит
+строку `Tunnel: https://…`; адреса, которые жили на порту до старта, исключаются
+снимком `DEV_TUNNEL_BEFORE` (хост tuna ротируется на каждый процесс и умирает
+вместе с ним, поэтому адрес прошлого запуска — мёртвый сайт). Пороги ожидания —
+shell-переменные `DEV_TUNNEL_WAIT_TRIES` (default 60) и
+`DEV_TUNNEL_WAIT_INTERVAL` (default 1); при пустом списке, отсутствующих `tuna`/
+`jq` или заданном `TELEGRAM_WEBHOOK_BASE_URL` скрипт печатает объяснение и
+завершается успешно — отсутствие туннеля не ошибка старта dev.
+
+Тот же блок пишет backend в собственные логи (`npx pm2 logs
+kaufman-bot-backend`), строки уровня `log`:
 
 ```text
 Dev tunnel started at https://6iieqz-54-37-198-215.a.2na.am
@@ -103,6 +114,8 @@ tuna в `warn` попадает адрес, который перестал от
 4. `npx prisma migrate deploy` из `./backend`.
 5. `npx -y pm2 start ./ecosystem.config.cjs` — два PM2-процесса: backend и
    frontend; dev-туннель для Telegram вебхуков поднимает сам backend.
+6. `show_dev_tunnel_access` — ожидание адреса dev-туннеля в `tuna tunnel list
+--json` и его печать в этой же консоли (`scripts/dev-tunnel-access.sh`).
 
 Остановка: `npm run stop:dev` (→ `./stop-dev.sh` → `pm2 delete ecosystem.config.cjs`).
 
@@ -331,6 +344,7 @@ curl -sI http://localhost:3000          # теперь 200 (ServeStatic)
 | [`ecosystem.config.cjs`](../ecosystem.config.cjs)                         | Dev-процессы PM2                                                 |
 | [`ecosystem-prod.config.cjs`](../ecosystem-prod.config.cjs)               | Prod PM2: `script: 'dist/main.js'`, `node_args: --env-file`      |
 | [`start-dev.sh`](../start-dev.sh), [`start-prod.sh`](../start-prod.sh)    | Последовательность запуска                                       |
+| [`scripts/dev-tunnel-access.sh`](../scripts/dev-tunnel-access.sh)         | Адрес dev-туннеля в консоли запуска (`tuna tunnel list --json`)  |
 | [`backend/.env.example`](../backend/.env.example)                         | Полный inventory env-переменных                                  |
 | [`backend/prisma.config.ts`](../backend/prisma.config.ts)                 | Обязательность `.env` для Prisma CLI                             |
 | [`.mcp.json`](../.mcp.json)                                               | Проектные MCP-серверы                                            |

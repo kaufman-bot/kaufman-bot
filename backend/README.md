@@ -25,6 +25,58 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## Source layout: `crud/` vs `domain/`
+
+`backend/src` is split into two feature zones on top of shared infrastructure
+at the `src/` root (`guards/`, `prisma/`, `constants/`, `utils/`,
+`interfaces/`, `schemas/`, `errors/`, `seed/`, `app.module.ts`, `main.ts`):
+
+- `crud/` — plain entity CRUD: `controllers/`, `services/`, `dto/`. The DTO
+  contracts shared by both zones (`error.dto.ts`, `keyboard.dto.ts`) also
+  live here.
+- `domain/` — business logic and use-cases: `controllers/`, `services/`,
+  `dto/`, `interfaces/` (shared domain types, one file per type),
+  `plugins/` (one folder per plugin: `ping-pong/`, `time/`, `settings/`,
+  `taxi/`; the dispatcher `bot-plugins.service.ts` and the
+  `bot-plugin.interface.ts` token stay in the folder root; a service used
+  only by one plugin lives in that plugin's folder —
+  `taxi-car-assignment.service.ts` in `taxi/`).
+- `schemas/` — Zod validation & DTO-mapper schemas, one schema per file,
+  parsed at the entry point of a public service method.
+- `errors/` — the domain-error hierarchy (`AppError` + `ValidationError`/
+  `UnauthorizedError`/`ForbiddenError`/`NotFoundError`/`ConflictError`
+  carrying `code`/`message`), the `error-codes.ts`/`error-messages.ts`
+  contract tables, the `parseOrThrow` Zod bridge and the global
+  `HttpExceptionFilter` (registered via `APP_FILTER` in `AppModule`).
+
+Dependency rule: **crud → domain is forbidden; domain → crud is allowed**.
+The couplings that violated the rule are resolved this way: business
+operations that used to sit in crud controllers (price-matrix `auto-calc`,
+user `telegram-target`) live in dedicated domain controllers on the same
+route prefix with the original `operationId`s (the OpenAPI contract and the
+generated SDK stay untouched), and the fire-and-forget webhook sync of the
+bots crud controller goes through the `BotWebhookSyncPort` interface in
+`src/interfaces/` (implementation: domain `TelegramWebhookService`, bound in
+`AppModule` via `useExisting`).
+
+## Validation & error conventions
+
+- **Validation** goes through a Zod schema in `schemas/`
+  (`parseOrThrow(schema, value, ERROR_CODES.X)` at the top of a public
+  service method) — no hand-rolled `normalize*` copies; DTO-mapper
+  schemas build DTOs from rows via `transform`. See
+  [`.agents/skills/zod-validation/SKILL.md`](../.agents/skills/zod-validation/SKILL.md).
+- **Errors** are domain errors: `new NotFoundError(ERROR_CODES.X,
+ERROR_MESSAGES.X)` — codes and verbatim texts live in the shared
+  `errors/` tables, and the global `HttpExceptionFilter` maps the error
+  kind to 400/401/403/404/409. Nest HTTP exceptions are reserved for
+  controllers and guards. See
+  [`.agents/skills/domain-errors/SKILL.md`](../.agents/skills/domain-errors/SKILL.md).
+- **Shared code** (limits, regexes, busy-status lists) lives in
+  `constants/<domain>.constants.ts`; shared types live in the zone's
+  interfaces folder. See
+  [`.agents/skills/shared-code-placement/SKILL.md`](../.agents/skills/shared-code-placement/SKILL.md).
+
 ## Web Chat with Mock Bot
 
 This project includes a web chat system where users can communicate with a mock bot through a web interface, and operators can manage conversations through a console.
@@ -82,7 +134,8 @@ The `SeedService` will automatically create these users and their API keys on ap
 
 ## Bot Plugins
 
-Reactions to user chat messages live in pluggable services (`backend/src/plugins/`), not in the chat core. Every plugin:
+Reactions to user chat messages live in pluggable services
+(`backend/src/domain/plugins/`), not in the chat core. Every plugin:
 
 - implements the single `BotPlugin` interface from `bot-plugin.interface.ts` — `name`, `canHandle(content, kind)` (exact, trimmed, case-insensitive matching is up to the plugin) and `handle({ user, content, kind })` returning either reply text or `{ text, buttons }` when the reply carries an inline keyboard;
 - declares `handlesCallbacks = true` only if it also wants pressed inline buttons; without it a button payload is never offered to the plugin, so a payload colliding with a text trigger (e.g. `ping`) stays silent;
@@ -90,7 +143,7 @@ Reactions to user chat messages live in pluggable services (`backend/src/plugins
 
 `kind` is `TEXT` for a typed message and `BUTTON` for a pressed button (its `callbackData` arrives as `content`).
 
-When a user sends a chat message or presses a button, `ChatService` hands it to the plugin dispatcher (`BotPluginsService`): the first plugin whose `canHandle` matches produces the reply, which is persisted as a `BOT` message and delivered over the chat SSE stream like any other bot reply. A reply object may set `editLast: true`: the dispatcher then rewrites the conversation's latest `BOT` message in place (new text + buttons snapshot) instead of appending a row — falling back to a new message when there is nothing to update — and the chat DTOs / SSE events flag such updates with `edited: true` plus the updated row's `messageId`. Buttons of a reply are validated with the same rules as operator keyboards (`validateButtons` / `normalizeButtons`) and stored as an immutable snapshot on the message row; an invalid reply is logged and sends nothing. A plugin failure never fails the user's own message; plugin order in `AppModule` is the dispatch priority.
+When a user sends a chat message or presses a button, `ChatService` hands it to the plugin dispatcher (`BotPluginsService`): the first plugin whose `canHandle` matches produces the reply, which is persisted as a `BOT` message and delivered over the chat SSE stream like any other bot reply. A reply object may set `editLast: true`: the dispatcher then rewrites the conversation's latest `BOT` message in place (new text + buttons snapshot) instead of appending a row — falling back to a new message when there is nothing to update — and the chat DTOs / SSE events flag such updates with `edited: true` plus the updated row's `messageId`. Buttons of a reply are validated with the same `buttonsSchema` as operator keyboards (the dispatcher runs `parseOrThrow(buttonsSchema, ...)` on the plugin reply) and stored as an immutable snapshot on the message row; an invalid reply is logged and sends nothing. A plugin failure never fails the user's own message; plugin order in `AppModule` is the dispatch priority.
 
 Built-in plugins:
 
@@ -102,7 +155,7 @@ The user time zone is stored on the `User` row (`timezone`, nullable). The front
 
 The active language is stored on the same row (`language`, enum `en`/`ru`, default `en` — existing rows got it from the migration default). It is returned by `GET /auth/me`, `POST /auth/login` and `POST /auth/register` and can be updated either via `PATCH /api/v1/auth/me` or by pressing a language button in the `SettingsPlugin` chat screen.
 
-To add a new plugin: create a class implementing `BotPlugin` in `backend/src/plugins/`, register it as a plain provider in `AppModule` and add it to the `inject` list of the `BOT_PLUGINS` factory (order = priority), and cover its behavior with unit tests next to the file.
+To add a new plugin: create a folder `backend/src/domain/plugins/<name>/` holding the class implementing `BotPlugin` (+ its unit spec; a service used only by this plugin lives in the same folder), register it as a plain provider in `AppModule` and add it to the `inject` list of the `BOT_PLUGINS` factory (order = priority), and cover its behavior with unit tests next to the file.
 
 ### Reliable delivery across restarts
 
@@ -135,7 +188,7 @@ model Message {
 
 `buttons` is a **snapshot**, not a live reference to a preset — deleting or editing a preset does not rewrite the buttons on messages that were already sent. `Message.buttons` is serialised as `KeyboardButtonDto[]` (`{ title, callbackData }`) or `null` when the message has no keyboard.
 
-Validation lives in `backend/src/utils/keyboard-buttons.ts` (`validateButtons`, `toButtons`, `MAX_BUTTONS = 12`, `MAX_TITLE_LENGTH = 64`, `MAX_CALLBACK_LENGTH = 256`). The same limits are enforced in the DTOs via `class-validator` (`maxLength`) and by `MockBotService.replyAsBot`, `ButtonPresetsService`, and `ChatService.submitButtonCallback`.
+Validation goes through the Zod schema in `backend/src/schemas/buttons.schema.ts`: limits `MAX_BUTTONS = 12` and `MAX_TITLE_LENGTH = 64` come from `backend/src/constants/buttons.constants.ts`, the per-button callback length `MAX_CALLBACK_LENGTH = 256` from `constants/chat.constants.ts`. Every producer parses through the same schema — `MockBotService.replyAsBot`, `ButtonPresetsService` and the plugin dispatcher run `parseOrThrow(buttonsSchema, ...)`; a pressed button's `callbackData` is validated by `parseOrThrow(callbackDataSchema, ...)` in `ChatService.submitButtonCallback` (`CHAT_CALLBACK_EMPTY` / `CHAT_CALLBACK_TOO_LONG`). The `maxLength` hints on the DTOs are Swagger-only and enforce nothing.
 
 ### Operator reply
 
@@ -198,7 +251,7 @@ Semantics:
 - **`botName`** — name of the Telegram bot that carried the message, captured at write time; `null` for web-chat-only paths.
 - **`operatorEmail`** — set only on console replies (`POST /api/v1/mock-bot/conversations/:userId/messages`) from the authenticated admin; user messages and plugin replies keep it `null`.
 - **Single delivery resolver** — `MessageChannelService.resolveDelivery(contextChannel, owner)`
-  ([`src/services/message-channel.service.ts`](src/services/message-channel.service.ts))
+  ([`src/domain/services/message-channel.service.ts`](src/domain/services/message-channel.service.ts))
   applies the same gate as the outgoing Telegram bridge (`telegramBotId` set,
   `telegramChatId` non-empty, `bot.isActive`) **on top of the reply's context
   channel** (design D3): only a `TELEGRAM` context with an active binding
@@ -272,38 +325,38 @@ The taxi domain has two halves: an **admin REST API** for dictionaries, the pric
 
 - `GET|POST|PATCH|DELETE /api/v1/taxi/cities` — route cities with `distanceKm` (kilometrage that drives the price auto-calc), `isActive` and `sortOrder`; names are unique (409 on duplicates). A city referenced by submitted orders cannot be deleted (400); wizard drafts referencing it are deleted instead.
 - `GET|POST|PATCH|DELETE /api/v1/taxi/services` — extra services with `surcharge` and the `isCarFeature` flag (feature services demand car equipment, see auto-assignment below).
-- `GET|POST|PATCH|DELETE /api/v1/taxi/departure-slots` — recurring daily departure times (`HH:MM`, unique).
-- `GET|POST|PATCH|DELETE /api/v1/taxi/passenger-options` — selectable passenger counts (unique).
+- `GET|POST|PATCH|DELETE /api/v1/taxi/dynamic-steps` — wizard step definitions (`title`, `affectsCarMatching` — whether the chosen option filters the car auto-assignment, `isActive`, `sortOrder`); system steps (`SLOT`/`PAX`) answer 409 on DELETE but stay editable. `GET|POST /api/v1/taxi/dynamic-steps/:id/options` and `PATCH|DELETE /api/v1/taxi/dynamic-options/:id` — options of a step; a positive `value` is required only on the system PAX step (the passenger count), on regular steps it is ignored and stays null.
 - `GET|POST|PATCH|DELETE /api/v1/taxi/drivers` and `GET|POST|PATCH|DELETE /api/v1/taxi/drivers/:driverId/cars` — drivers with nested cars; a car has a unique `plate`, a required `seats` capacity and `features` (m-n to `isCarFeature` services). Deleting a driver cascades to his cars; a car or driver holding a NEW/CONFIRMED order cannot be deleted.
 - `GET /api/v1/taxi/price-matrix` — the full matrix with city names; `PUT /api/v1/taxi/price-matrix/:fromCityId/:toCityId` — upsert one pair (rows are stored normalized `fromCityId < toCityId`, so prices are symmetric by construction); `POST /api/v1/taxi/price-matrix/auto-calc` — derive prices from the cities' `distanceKm` (400 while fewer than two cities exist).
 - `GET /api/v1/taxi/orders?status=…` — order list with the passenger, route, prices and the service/car snapshots; the default filter is `NEW`+`CONFIRMED` (`DRAFT` wizard rows never leak), a single explicit status can be requested instead. `PATCH /api/v1/taxi/orders/:id` — status change (enum-validated); `COMPLETED`/`CANCELLED` release the assigned car.
 
 ### Chat wizard (`TaxiPlugin`)
 
-`/taxi` starts — or resumes — a 6-step wizard stored as a `DRAFT` `TaxiOrder` row (`draftStep` is the cursor), so a half-finished order survives restarts and a repeated `/taxi` continues from the saved step. The plugin claims `/taxi` and the whole `taxi:` callback namespace (`handlesCallbacks = true`); the steps are departure city → destination → departure slot → passengers → extra services (optional) → confirmation. List steps are **paginated** at 8 items per page with «Back»/«Next» navigation (`taxi:page:<n>`, out-of-range pages are clamped), so a dictionary of any size stays within the 12-button cap of the inline keyboard.
+`/taxi` starts — or resumes — a wizard stored as a `DRAFT` `TaxiOrder` row (the string `draftStep` is the cursor: `'from' | 'to' | 'dyn:<stepId>' | 'svc' | 'confirm'`), so a half-finished order survives restarts and a repeated `/taxi` continues from the saved step. The plugin claims `/taxi` and the whole `taxi:` callback namespace (`handlesCallbacks = true`). The **active sequence is computed on every render**: departure city → destination → the admin-defined dynamic steps that are active and hold at least one active option (`taxi/dynamic-steps` above; a step without options is as unpassable as a disabled one) → extra services (optional) → confirmation — so admin edits apply mid-flight and the «Step N/M» numbering follows the sequence (a dynamic step's title is admin content, rendered verbatim on every language). A cursor whose step was deleted or deactivated re-anchors on the next render: to the first unanswered dynamic step, or to the services screen when all remaining ones are answered. List steps are **paginated** at 8 items per page with «Back»/«Next» navigation (`taxi:page:<n>`, out-of-range pages are clamped), so a dictionary of any size stays within the 12-button cap of the inline keyboard. An option press is `taxi:opt:<optionId>` (fits the Telegram 64-byte callback cap with a full cuid); the answer is upserted into the draft's `dynamicChoices` JSON and the legacy `passengerCount`/`departureSlotLabel` mirrors re-derive from the kept choices (the PAX option's `value`, the SLOT option's `label`). Stale presses — another step, a deactivated step/option, legacy `taxi:slot`/`taxi:pax` payloads — answer with the "wizard is not active" reply without any state change.
 
-On **Confirm** the plugin computes the route price from the price matrix, adds service surcharges and assigns a car in one transaction; the row flips to `NEW` and stores an immutable snapshot (city names, slot label, services with surcharges, car, prices) that later dictionary edits never rewrite. Two refusals are replies that keep the draft for a retry:
+On **Confirm** the plugin computes the route price from the price matrix, adds service surcharges and assigns a car in one transaction; the row flips to `NEW` and stores an immutable snapshot (city names, the dynamic answers as `{ stepId, stepTitle, optionId, optionLabel }`, the `departureSlotLabel`/`passengerCount` mirrors taken from the live choices at that moment, services with surcharges, car, prices) that later dictionary or step edits never rewrite. Two refusals are replies that keep the draft for a retry:
 
 - **No price** for the route pair — returned when the confirmation screen is rendered (so an unpriced route never even shows the confirm button), and again on every `/taxi` resume and «Confirm» press;
-- **No free car** matching the request (seats or equipment) — the draft stays at the confirmation step; pressing «Confirm» again after the busy car is freed completes the order.
+- **No free car** matching the request (capacity, equipment or body color) — the draft stays at the confirmation step; pressing «Confirm» again after the busy car is freed completes the order.
 
 `taxi:cancel` deletes the draft; stale payloads (draft gone or already submitted) answer with the "wizard is not active" reply instead of throwing.
 
-**Edit-in-place and «Back».** Step transitions, page navigation, service toggles and «Done» return replies with `editLast: true`, so the whole wizard lives in a single bot bubble that is rewritten as the user walks through it; clients replace the bubble instead of adding one (`edited` + `messageId` on the SSE event). Terminal replies — both refusals, "wizard is not active", `taxi:cancel` — and a fresh `/taxi` still arrive as **new** messages. Delivered to Telegram, an edit goes through `editMessageText` on the stored `message_id` of that bot row (fallback: a fresh message). Every page of steps ≥ 2 also carries «Back»: on a page > 1 it shows the previous portion (`taxi:page:<n-1>`), on page 1 it rolls the draft back one step (`taxi:back`) keeping the saved fields; re-picking a value at any step clears everything below it (a new departure clears destination/slot/passengers/services, a new destination clears slot/passengers/services, a new slot clears passengers/services, a new passenger count clears services). Step 1 renders no «Back».
+**Edit-in-place and «Back».** Step transitions, page navigation, service toggles and «Done» return replies with `editLast: true`, so the whole wizard lives in a single bot bubble that is rewritten as the user walks through it; clients replace the bubble instead of adding one (`edited` + `messageId` on the SSE event). Terminal replies — both refusals, "wizard is not active", `taxi:cancel` — and a fresh `/taxi` still arrive as **new** messages. Delivered to Telegram, an edit goes through `editMessageText` on the stored `message_id` of that bot row (fallback: a fresh message). Every page of steps ≥ 2 also carries «Back»: on a page > 1 it shows the previous portion (`taxi:page:<n-1>`), on page 1 it rolls the cursor back one entry of the active sequence (`taxi:back`) — returning to a dynamic step clears its answer (the user re-picks it), returning to a fixed step keeps the saved fields; re-picking a value at any step clears everything below it (a new departure clears the destination, all dynamic answers and services, a new destination clears the dynamic answers and services, a re-picked dynamic option clears the lower dynamic answers and services). Step 1 renders no «Back».
 
 ### Car auto-assignment
 
 `TaxiCarAssignmentService.findFreeCar` picks the car for a confirmed order:
 
 - both the car and its driver are active;
-- `seats >= passengerCount`;
+- `seats >= passengerCount` — the filter is skipped when no live passenger-count answer exists (the system PAX step is disabled or its chosen option is off);
+- an optional exact match on the body `color` coming from a step flagged `affectsCarMatching`; a car without a color never matches;
 - the car must provide **every** requested `isCarFeature` service;
 - "free" means no `NEW`/`CONFIRMED` order holds the car (`TAXI_CAR_BUSY_STATUSES`) — `COMPLETED`/`CANCELLED` orders release it automatically, no extra bookkeeping;
 - best-fit: the smallest sufficient `seats` wins, ties broken by earlier creation.
 
 ### Seeding
 
-`SeedService` seeds the default taxi dictionaries on startup **only when the table is empty** (7 cities with kilometrage, 9 extra services, 4 departure slots, passenger options 1–4): a restart never duplicates or rewrites rows, and admin edits survive. E2E specs use the seeds read-only.
+`SeedService` seeds the default taxi dictionaries on startup **only when the table is empty** (7 cities with kilometrage, 9 extra services, the three dynamic wizard steps: «Время выезда» with 4 departure times, «Количество человек» with counts 1–4, «Выбор цвета машины» with 3 colors): a restart never duplicates or rewrites rows, and admin edits survive. E2E specs use the seeds read-only.
 
 Unit tests live next to the services and the plugin; e2e coverage is split into `backend/test/taxi-admin.e2e-spec.ts` (admin CRUD, matrix auto-calc, orders) and `backend/test/taxi-wizard.e2e-spec.ts` (SSE/history delivery, draft resume, both refusals, the busy/free assignment cycle, edit-in-place, back navigation).
 
