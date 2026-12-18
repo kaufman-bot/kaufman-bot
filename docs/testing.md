@@ -221,8 +221,9 @@ npm run test:watch
   3. Публикация JUnit через `dorny/test-reporter` из
      `backend/test-results/junit.xml` и `frontend/test-results/junit.xml`.
   4. Job `ops-scripts`: `tests/ops-scripts/run-tests.sh`
-     (start/stop-скрипты, `scripts/docker-health.sh`, `.husky/pre-commit` на двойниках
-     `docker`/`npm`/`npx` и песочном git-репозитории).
+     (start/stop-скрипты, `scripts/docker-health.sh`, `scripts/dev-tunnel-access.sh`,
+     `.husky/pre-commit` на двойниках `docker`/`npm`/`npx`/`tuna` и песочном
+     git-репозитории).
   5. Job `e2e-prod-workflow`: `tests/e2e-prod/run-tests.sh` —
      bash-логика `e2e-prod.yml` (накладывание `frontend/` из другого ref, ожидание
      backend, шаг диагностики) на двойниках `curl`/`sleep`/`ss`/`npm`/`npx`/`docker`

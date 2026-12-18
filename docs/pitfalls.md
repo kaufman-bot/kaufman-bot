@@ -1473,11 +1473,15 @@ tunnel`, Telegram-мост молчит в обе стороны, а сохра�
 После получения адреса потоки `resume()`-ятся (не `destroy()` — иначе tuna ловит
 EPIPE на остатке баннера).
 
-В dev `TELEGRAM_WEBHOOK_BASE_URL` держат **пустым**, а адрес берут из логов: тот же
-`getBaseUrl()` печатает `Public base URL: … [источник]`, `Dev tunnel forwards: … ->
-http://127.0.0.1:<port>` и `Telegram webhook URL: …/api/telegram/webhook/<botId>`.
+В dev `TELEGRAM_WEBHOOK_BASE_URL` держат **пустым**, а адрес берут из вывода
+`npm run start:dev` (строка `Tunnel: …`, `scripts/dev-tunnel-access.sh`) или из
+логов: тот же `getBaseUrl()` печатает `Public base URL: … [источник]`,
+`Dev tunnel forwards: … -> http://127.0.0.1:<port>` и
+`Telegram webhook URL: …/api/telegram/webhook/<botId>`.
 Непустое значение теперь само видно в логах с пометкой источника — это и есть
-диагноз «туннель перебит ручным base».
+диагноз «туннель перебит ручным base». Консольный вывод исключает адрес прошлого
+процесса по снимку `tuna tunnel list`, снятому до `pm2 start`: показывать его —
+значит отправить разработчика на мёртвый сайт.
 
 **Boundary.** Режим `NODE_ENV=development` с автоматическим туннелем из change
 `sdelat-tak-chtoby-https-tuna-am-v-rezhime-razrabotki-zapuska`; в prod

@@ -160,7 +160,7 @@ Angular SPA ─────HTTP─────▶ /api/v1 (NestJS) ──Prisma�
 - **Бот** — `ChatService` принимает сообщение (текст или нажатие кнопки) и в той же транзакции заводит outbox-задачу; `BotPluginsService` отдаёт её первому подходящему плагину и пишет ответ `BOT`; после рестарта sweep доводит незакрытые задачи. Ответ визарда может прийти правкой последнего пузыря (`editLast`), а не новым сообщением.
 - **Каналы доставки** — `MessageChannelService` одним резолвером решает, куда уходит реплика (только веб или веб + Telegram), и тем же решением пишется снимок `channel`/`botName` в строку сообщения — история и фактическая доставка не расходятся.
 - **Frontend** — Angular: дашборд, `/chat`, `/mock-bot`, `/telegram-bots` и раздел `/taxi`; в dev ходит в API через прокси `/api` (`frontend/proxy.conf.json`).
-- **Dev** — backend `:3000`, `ng serve` `:4200` и HTTPS-туннель tuna.am, который в dev поднимает сам backend при пустом `TELEGRAM_WEBHOOK_BASE_URL`; поднятый адрес попадает в логи backend (`Public base URL: …`).
+- **Dev** — backend `:3000`, `ng serve` `:4200` и HTTPS-туннель tuna.am, который в dev поднимает сам backend при пустом `TELEGRAM_WEBHOOK_BASE_URL`; поднятый адрес печатается и в логи backend (`Public base URL: …`), и в консоль `npm run start:dev` (строка `Tunnel: …`).
 - **Prod** — бэкенд раздаёт собранный фронтенд через `ServeStaticModule`: приложение, API и Swagger живут на одном порту `:3000`.
 - **Контракт** — DTO со Swagger-декораторами → `swagger.json` → типизированный SDK (`@hey-api/openapi-ts`) → e2e-тесты.
 
@@ -180,7 +180,9 @@ kaufman-bot/
 │   ├── ci.yml              # Линт + сборка + unit-тесты backend/frontend на push в main
 │   └── e2e-prod.yml        # Ручной прогон: start:prod + e2e фронта и бэка + stop:prod
 ├── scripts/
-│   └── github-mcp-server.sh  # Обёртка запуска GitHub MCP-сервера в Docker
+│   ├── github-mcp-server.sh  # Обёртка запуска GitHub MCP-сервера в Docker
+│   ├── docker-health.sh      # Ожидание healthcheck контейнеров (сажает start-скрипты)
+│   └── dev-tunnel-access.sh  # Адрес dev-туннеля tuna в консоли `npm run start:dev`
 ├── docs/                   # Проектная память в репозитории: архитектура, окружение,
 │   ├── README.md           #   тестирование, pitfalls, решения — карта см. ниже
 │   ├── architecture.md
@@ -340,6 +342,8 @@ npm run start:dev
 3. Ожидание healthcheck обоих сервисов
 4. Применение Prisma-миграций
 5. Запуск backend (порт 3000) и frontend (порт 4200) через PM2; dev-туннель управляется backend-ом (tuna.am, `DEV_TUNNEL_PORT`).
+6. Ожидание адреса dev-туннеля и печать `Tunnel: https://…` в этой же консоли
+   (`scripts/dev-tunnel-access.sh` читает `tuna tunnel list --json`).
 
 ### 4. Проверка MCP
 
@@ -424,6 +428,8 @@ npm run start:dev
 3. Ожидание healthcheck обоих сервисов
 4. Применение Prisma-миграций
 5. Запуск backend (порт 3000) и frontend (порт 4200) через PM2; dev-туннель управляется backend-ом (tuna.am, `DEV_TUNNEL_PORT`).
+6. Ожидание адреса dev-туннеля (до `DEV_TUNNEL_WAIT_TRIES` секунд) и его печать в
+   консоли запуска — строка `Tunnel: https://…`.
 
 **Остановка:**
 
@@ -441,12 +447,18 @@ npm run stop:dev
   `/mock-bot`, `/telegram-bots` и `/taxi` (админка такси)
 - Backend API: http://localhost:3000/api/v1
 - Swagger UI: http://localhost:3000/swagger
-- Туннель: адрес печатает сам backend при старте — `npx pm2 logs kaufman-bot-backend`
-  (или вывод `npm run start:dev`) содержит строки `Dev tunnel started at …`,
+- Туннель: адрес печатается прямо в консоли `npm run start:dev` — после старта
+  окружения скрипт ждёт появления активного туннеля в `tuna tunnel list --json`
+  (`scripts/dev-tunnel-access.sh`) и выводит
+  `Tunnel: https://…` с портом форварда и путём вебхука
+  `/api/telegram/webhook/<botId>`. Тот же блок пишет backend в свои логи —
+  `npx pm2 logs kaufman-bot-backend` содержит строки `Dev tunnel started at …`,
   `Public base URL: …`, `Dev tunnel forwards: … -> http://127.0.0.1:4200` и
   `Telegram webhook URL: …/api/telegram/webhook/<botId>`; dev-сервер разрешает
   хосты `*.ru.tuna.am` и `*.2na.am`. Хост выдаётся новый на каждый старт, поэтому
-  адрес берут только из логов.
+  адрес берут только из вывода запуска или из логов: адрес прошлого процесса tuna —
+  это мёртвый сайт, и консольный вывод исключает его по снимку туннелей, снятому
+  до `pm2 start`.
 
 **Реальный Telegram в dev.** `TELEGRAM_WEBHOOK_BASE_URL` оставлять **пустым**:
 backend сам поднимает tuna-туннель, сам логирует его адрес и best-effort

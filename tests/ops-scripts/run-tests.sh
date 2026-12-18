@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Тесты bash-скриптов локального пайплайна: start-dev.sh, start-prod.sh,
-# scripts/docker-health.sh и .husky/pre-commit.
+# scripts/docker-health.sh, scripts/dev-tunnel-access.sh и .husky/pre-commit.
 #
 # Класс проверяемых дефектов — «тихо висящий» и «тихо зелёный»: скрипт, который
 # ждёт несуществующий контейнер вечность, и хук, который молча игнорирует падение
 # форматтера и стейджит всю рабочую копию. Сеть, docker и npm не используются:
-# docker/npx подменяются двойниками, хук проверяется в песочном git-репозитории
+# docker/npx/tuna подменяются двойниками, хук проверяется в песочном git-репозитории
 # с двойником prettier.
 #
 #   usage: bash tests/ops-scripts/run-tests.sh [--filter <подстрока группы>]
@@ -20,7 +20,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for t in git sed awk grep timeout; do
+for t in git sed awk grep timeout jq; do
   command -v "$t" > /dev/null || { echo "нужен $t в PATH" >&2; exit 2; }
 done
 
@@ -62,9 +62,10 @@ assert_contains() {
 assert_ne_zero() { # <что> <rc>
   if [ "$2" != 0 ]; then case_pass "$1"; else case_fail "$1" "ожидал ненулевой rc, получил 0"; fi
 }
-# состояние двойников docker не должно перетекать между кейсами
+# состояние двойников docker/tuna не должно перетекать между кейсами
 kill_mock_state() {
   export DOCKER_HEALTH_STATUS='' DOCKER_INSPECT_FAIL='' DOCKER_HEALTH_SEQUENCE='' PRETTIER_MODE=''
+  export TUNA_TUNNELS='' TUNA_TUNNEL_PORT='' TUNA_TUNNEL_ACTIVE='' TUNA_LIST_FAIL=''
   rm -f "$RUN_TMP/docker-seq.pos"
 }
 assert_not_contains() {
@@ -134,16 +135,30 @@ if group "start-скрипты: оркестрация"; then
   printf 'root\n' > "$SB/ecosystem-prod.config.cjs"
   printf 'x\n' > "$SB/docker-compose.yml"
 
+  # адрес туннеля в песочнице недоступен (двойник tuna отдаёт пустой список) —
+  # ожидание обязано быть конечным, поэтому попытки урезаны до одной
   ( cd "$SB" && HEALTH_WAIT_TRIES=3 HEALTH_WAIT_INTERVAL=0 DOCKER_HEALTH_STATUS=healthy \
+      DEV_TUNNEL_WAIT_TRIES=1 DEV_TUNNEL_WAIT_INTERVAL=0 TUNA_TUNNELS='' \
       timeout 60 bash "$OPS/start-dev.sh" ) > "$RUN_TMP/start-dev.log" 2>&1; rc=$?
   assert_rc "start-dev проходит весь путь на моках" 0 "$rc"
   assert_call "поднята инфраструктура" "docker compose up -d"
   assert_call "миграции применены" "prisma migrate deploy"
   assert_call "pm2 стартовал с dev-конфигом" "ecosystem.config.cjs"
   assert_contains "в конце — сообщение об успехе" "dev environment is running" "$(cat "$RUN_TMP/start-dev.log")"
+  assert_contains "нет адреса — сказано, где смотреть" "pm2 logs kaufman-bot-backend" "$(cat "$RUN_TMP/start-dev.log")"
+  # снимок туннелей обязан предшествовать старту: иначе адрес прошлого процесса
+  # будет принят за новый и окажется мёртвым сайтом
+  snap_line="$(grep -n 'tuna tunnel list' "$CALLS_LOG" | head -1 | cut -d: -f1)"
+  pm2_line="$(grep -n 'pm2 start ./ecosystem.config.cjs' "$CALLS_LOG" | head -1 | cut -d: -f1)"
+  if [ -n "$snap_line" ] && [ -n "$pm2_line" ] && [ "$snap_line" -lt "$pm2_line" ]; then
+    case_pass "снимок туннелей берётся до pm2 start"
+  else
+    case_fail "снимок туннелей берётся до pm2 start" "порядок: snapshot=$snap_line pm2=$pm2_line"
+  fi
 
   reset_calls
   ( cd "$SB" && HEALTH_WAIT_TRIES=3 HEALTH_WAIT_INTERVAL=0 DOCKER_INSPECT_FAIL=1 \
+      DEV_TUNNEL_WAIT_TRIES=1 DEV_TUNNEL_WAIT_INTERVAL=0 \
       timeout 30 bash "$OPS/start-dev.sh" ) > "$RUN_TMP/start-dev-bad.log" 2>&1; rc=$?
   assert_rc "старт падает, если БД не поднялась" 1 "$rc"
   [ "$rc" = 124 ] && case_fail "нет бесконечного ожидания" "таймаут 30s — скрипт висит"
@@ -169,7 +184,69 @@ if group "start-скрипты: оркестрация"; then
   kill_mock_state
 fi
 
-# ── 3. stop-скрипты ──────────────────────────────────────────────────────────
+# ── 3. scripts/dev-tunnel-access.sh: адрес туннеля в консоли запуска ──────────
+if group "dev-tunnel-access: адрес tuna в консоли start-dev"; then
+  use_mocks
+  # shellcheck source=../../scripts/dev-tunnel-access.sh
+  . "$OPS/scripts/dev-tunnel-access.sh"
+  SB="$RUN_TMP/tunnel"; mkdir -p "$SB/backend"
+  printf 'DATABASE_URL=postgresql://x\n' > "$SB/backend/.env"
+  # функции экспортируются, чтобы каждый вызов шёл под timeout — это и есть
+  # доказательство конечности ожидания адреса
+  export -f show_dev_tunnel_access dev_tunnel_port dev_tunnel_env_value \
+    dev_tunnel_explicit_base dev_tunnel_live_urls
+  # реальный backend/.env, реальный tuna и переменные хозяина в кейсы не просачиваются
+  export DEV_TUNNEL_WAIT_INTERVAL=0 DEV_TUNNEL_PORT='' TELEGRAM_WEBHOOK_BASE_URL='' DEV_TUNNEL_BEFORE=''
+  run_access() { # <назначения env…> — вывод show_dev_tunnel_access с таймером
+    ( cd "$SB" && env "$@" timeout 20 bash -c 'show_dev_tunnel_access' ) 2>&1
+  }
+
+  out="$(run_access TUNA_TUNNELS='https://fresh-2-2-2-2.a.2na.am' DEV_TUNNEL_WAIT_TRIES=3)"; rc=$?
+  assert_rc "активный туннель → без падения" 0 "$rc"
+  [ "$rc" = 124 ] && case_fail "ожидание ограничено по времени" "timeout 20 сработал — цикл вечный"
+  assert_contains "адрес напечатан" "Tunnel:    https://fresh-2-2-2-2.a.2na.am" "$out"
+  assert_contains "сказан путь telegram webhook" "/api/telegram/webhook/<botId>" "$out"
+  assert_call "адрес прочитан из JSON-вывода tuna" "tuna tunnel list --json"
+
+  out="$(run_access TUNA_TUNNELS='https://stale-1-1-1-1.a.2na.am' \
+      DEV_TUNNEL_BEFORE='https://stale-1-1-1-1.a.2na.am' DEV_TUNNEL_WAIT_TRIES=3)"; rc=$?
+  assert_rc "старый адрес не ждём вечно" 0 "$rc"
+  [ "$rc" = 124 ] && case_fail "ожидание ограничено по времени" "timeout 20 сработал — цикл вечный"
+  assert_not_contains "адрес прошлого tuna не выдаётся за новый" "stale-1-1-1-1" "$out"
+  assert_contains "сказано, где смотреть адрес" "pm2 logs kaufman-bot-backend" "$out"
+
+  out="$(run_access TUNA_TUNNELS='https://other-3-3-3-3.a.2na.am@3000' DEV_TUNNEL_WAIT_TRIES=2)"
+  assert_not_contains "туннель на чужой порт не подходит" "other-3-3-3-3" "$out"
+
+  out="$(run_access TUNA_TUNNELS='https://dead-4-4-4-4.a.2na.am' TUNA_TUNNEL_ACTIVE=0 DEV_TUNNEL_WAIT_TRIES=2)"
+  assert_not_contains "неактивный туннель не выдаётся" "dead-4-4-4-4" "$out"
+
+  printf 'DATABASE_URL=postgresql://x\nDEV_TUNNEL_PORT=4300\n' > "$SB/backend/.env"
+  out="$(run_access TUNA_TUNNELS='https://on4300-5-5-5-5.a.2na.am@4300' DEV_TUNNEL_WAIT_TRIES=2)"
+  assert_contains "цель берётся из DEV_TUNNEL_PORT из backend/.env" "on4300-5-5-5-5" "$out"
+  printf 'DATABASE_URL=postgresql://x\n' > "$SB/backend/.env"
+
+  out="$(run_access TUNA_LIST_FAIL=1 DEV_TUNNEL_WAIT_TRIES=2)"; rc=$?
+  assert_rc "tuna без сессии не валит запуск dev" 0 "$rc"
+  assert_not_contains "при отказе CLI адреса нет" "Tunnel:    https://" "$out"
+
+  printf 'DATABASE_URL=postgresql://x\nTELEGRAM_WEBHOOK_BASE_URL="https://manual.example.test"\n' > "$SB/backend/.env"
+  reset_calls
+  out="$(run_access DEV_TUNNEL_WAIT_TRIES=2)"; rc=$?
+  assert_rc "явный базовый URL — успех" 0 "$rc"
+  assert_contains "адрес взят из TELEGRAM_WEBHOOK_BASE_URL" "manual.example.test" "$out"
+  assert_contains "источник указан" "TELEGRAM_WEBHOOK_BASE_URL" "$out"
+  assert_no_call "при явном адресе tuna не опрашивается" "tuna tunnel list"
+
+  printf 'DATABASE_URL=postgresql://x\n#TELEGRAM_WEBHOOK_BASE_URL=https://old.example.test\n' > "$SB/backend/.env"
+  out="$(run_access TUNA_TUNNELS='https://fresh2-6-6-6-6.a.2na.am' DEV_TUNNEL_WAIT_TRIES=3)"; rc=$?
+  assert_rc "закомментированный базовый URL не ломает запуск" 0 "$rc"
+  assert_not_contains "закомментированный адрес не перебивает туннель" "old.example.test" "$out"
+  assert_contains "ожидается живой адрес tuna" "fresh2-6-6-6-6" "$out"
+  kill_mock_state
+fi
+
+# ── 4. stop-скрипты ──────────────────────────────────────────────────────────
 if group "stop-скрипты: очерёдность очистки"; then
   use_mocks
   SB="$RUN_TMP/stop"; mkdir -p "$SB"
@@ -193,7 +270,7 @@ if group "stop-скрипты: очерёдность очистки"; then
   kill_mock_state
 fi
 
-# ── 4. .husky/pre-commit ─────────────────────────────────────────────────────
+# ── 5. .husky/pre-commit ─────────────────────────────────────────────────────
 if group "pre-commit: изоляция staged-файлов"; then
   # песочный репозиторий с двойником prettier
   SB="$RUN_TMP/hook"; rm -rf "$SB"; mkdir -p "$SB/backend/src" "$SB/backend/node_modules/.bin" "$SB/frontend/src"
@@ -289,7 +366,7 @@ EOS
   assert_no_call "prettier не вызывался на пустом индексе" "prettier"
 fi
 
-# ── 5. консистентность npm-скриптов, на которые опирается пайплайн ───────────
+# ── 6. консистентность npm-скриптов, на которые опирается пайплайн ───────────
 if group "package.json: ссылки на скрипты существуют"; then
   check_ref() { # <префикс-каталог> <скрипт>
     local dir="$1" script="$2"
