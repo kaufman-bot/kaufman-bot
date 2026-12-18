@@ -9,6 +9,7 @@ const seededSteps: TaxiDynamicStepDto[] = [
     id: 'ds-slot',
     title: 'Время выезда',
     systemKey: 'SLOT',
+    affectsCarMatching: false,
     isActive: true,
     sortOrder: 10,
     options: [
@@ -32,6 +33,7 @@ const seededSteps: TaxiDynamicStepDto[] = [
     id: 'ds-pax',
     title: 'Количество человек',
     systemKey: 'PAX',
+    affectsCarMatching: false,
     isActive: true,
     sortOrder: 20,
     options: [
@@ -42,7 +44,7 @@ const seededSteps: TaxiDynamicStepDto[] = [
   {
     id: 'ds-color',
     title: 'Выбор цвета машины',
-    carAttribute: 'color',
+    affectsCarMatching: true,
     isActive: true,
     sortOrder: 30,
     options: [
@@ -152,7 +154,7 @@ describe('TaxiDynamicStepsComponent', () => {
     expect(cards[0].querySelector('.card-header .link.danger')).toBeNull();
     expect(cards[1].querySelector('.card-header .link.danger')).toBeNull();
     expect(cards[2].querySelector('.card-header .link.danger')).not.toBeNull();
-    expect(cards[2].textContent).toContain('привязка: цвет машины');
+    expect(cards[2].textContent).toContain('влияет на подбор');
     expect(sourceMock.load).toHaveBeenCalled();
   });
 
@@ -167,21 +169,22 @@ describe('TaxiDynamicStepsComponent', () => {
       title: 'Курьерская доставка',
       sortOrder: 15,
       isActive: true,
+      affectsCarMatching: false,
     });
     // Reload after create — ответственность источника; mock его не эмулирует,
     // поэтому здесь ровно один вызов (начальная загрузка из ngOnInit).
     expect(sourceMock.load).toHaveBeenCalledTimes(1);
   });
 
-  it('sends the color binding when the checkbox is set', async () => {
+  it('sends the matching flag when the checkbox is set', async () => {
     fixture.detectChanges();
     await fillStepForm('Выбор трансляции', '25');
 
     const compiled = fixture.nativeElement as HTMLElement;
-    const binding = compiled.querySelector(
-      'input[data-key="carAttribute"]',
+    const flag = compiled.querySelector(
+      'input[data-key="affectsCarMatching"]',
     ) as HTMLInputElement;
-    binding.click();
+    flag.click();
     fixture.detectChanges();
 
     submitForm();
@@ -191,7 +194,7 @@ describe('TaxiDynamicStepsComponent', () => {
       title: 'Выбор трансляции',
       sortOrder: 25,
       isActive: true,
-      carAttribute: 'color',
+      affectsCarMatching: true,
     });
   });
 
@@ -273,7 +276,7 @@ describe('TaxiDynamicStepsComponent', () => {
     });
   });
 
-  it('clears the color binding with an explicit null on step update', async () => {
+  it('clears the matching flag on step update', async () => {
     fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
@@ -281,13 +284,13 @@ describe('TaxiDynamicStepsComponent', () => {
     (cards[2].querySelector('.card-header .link') as HTMLButtonElement).click();
     await flushPromises();
 
-    // Форма предзаполнена шагом с привязкой к цвету.
-    const binding = compiled.querySelector(
-      'input[data-key="carAttribute"]',
+    // Форма предзаполнена шагом с включённым флагом подбора.
+    const flag = compiled.querySelector(
+      'input[data-key="affectsCarMatching"]',
     ) as HTMLInputElement;
-    expect(binding.checked).toBe(true);
+    expect(flag.checked).toBe(true);
 
-    binding.click();
+    flag.click();
     fixture.detectChanges();
 
     submitForm();
@@ -297,7 +300,7 @@ describe('TaxiDynamicStepsComponent', () => {
       title: 'Выбор цвета машины',
       sortOrder: 30,
       isActive: true,
-      carAttribute: null,
+      affectsCarMatching: false,
     });
   });
 });

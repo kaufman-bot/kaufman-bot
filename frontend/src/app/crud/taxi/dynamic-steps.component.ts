@@ -8,7 +8,10 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
-import type { UpdateTaxiDynamicStepRequestDto } from '../../../../../backend/test/generated/client';
+import type {
+  CreateTaxiDynamicStepRequestDto,
+  UpdateTaxiDynamicStepRequestDto,
+} from '../../../../../backend/test/generated/client';
 import type { CrudFormField, CrudFormFieldValue } from '../crud-form.component';
 import { CrudFormComponent } from '../crud-form.component';
 import type { CrudGridColumn } from '../crud-grid.component';
@@ -19,18 +22,13 @@ import type {
 } from './taxi-catalog.service';
 import { TaxiDynamicStepsSource } from './taxi-catalog.service';
 
-/** Human label of the car-attribute binding of a step. */
-function bindingLabel(step: TaxiDynamicStepDto): string {
-  return step.carAttribute === 'color' ? 'цвет машины' : '—';
-}
-
 /**
  * Admin page of the dynamic wizard steps (change add-taxi-dynamic-steps) on
  * the generic CRUD stack (spec generic-crud): step cards stay bespoke, the
  * option table and both forms are grid/form configuration. The card header
  * carries «Изменить»/«Удалить» — deletion is hidden for the system SLOT/PAX
- * steps (the API protects them with 409 anyway). A step bound to
- * `carAttribute: color` makes the car assignment filter free cars by the
+ * steps (the API protects them with 409 anyway). A step flagged
+ * `affectsCarMatching` makes the car assignment filter free cars by the
  * chosen option label; a system PAX step option carries the passenger count.
  */
 @Component({
@@ -108,9 +106,9 @@ function bindingLabel(step: TaxiDynamicStepDto): string {
       <h1>Шаги визарда</h1>
       <p class="hint">
         Динамические шаги между пунктом назначения и доп. услугами: выбор
-        варианта сохраняется в снимке заказа. Шаг с привязкой к цвету
-        ограничивает автоподбор машины; системные шаги «Время выезда» и
-        «Количество человек» удалить нельзя.
+        варианта сохраняется в снимке заказа. Шаг с включённым флагом влияет на
+        подбор машины; системные шаги «Время выезда» и «Количество человек»
+        удалить нельзя.
       </p>
     </header>
 
@@ -234,10 +232,10 @@ export class TaxiDynamicStepsComponent implements OnInit {
     ];
     if (!this.editingStep()?.systemKey) {
       fields.push({
-        key: 'carAttribute',
-        label: 'Фильтр по цвету машины',
+        key: 'affectsCarMatching',
+        label: 'Влиять на подбор машины',
         type: 'checkbox',
-        hint: 'Выбранный вариант ограничит подбор машины по цвету',
+        hint: 'Выбранный вариант ограничит автоподбор машины',
       });
     }
     fields.push({
@@ -346,7 +344,7 @@ export class TaxiDynamicStepsComponent implements OnInit {
   readonly confirmStepDelete = (step: TaxiDynamicStepDto): string =>
     `Удалить шаг «${step.title}»? Его варианты удалятся вместе с ним.`;
 
-  /** Card meta line: system marker, order, activity, binding, option count. */
+  /** Card meta line: system marker, order, activity, matching, options. */
   stepMeta(step: TaxiDynamicStepDto): string {
     return [
       step.systemKey
@@ -356,7 +354,11 @@ export class TaxiDynamicStepsComponent implements OnInit {
         : null,
       `порядок ${step.sortOrder}`,
       step.isActive ? 'активен' : 'скрыт',
-      step.systemKey ? null : `привязка: ${bindingLabel(step)}`,
+      step.systemKey
+        ? null
+        : step.affectsCarMatching
+          ? 'влияет на подбор'
+          : 'не влияет на подбор',
       `вариантов: ${step.options.length}`,
     ]
       .filter((part): part is string => part !== null)
@@ -371,35 +373,34 @@ export class TaxiDynamicStepsComponent implements OnInit {
 
   onStepSubmit(values: Record<string, CrudFormFieldValue>): void {
     const editing = this.editingStep();
-    const { title, sortOrder, isActive } = values as unknown as {
-      title: string;
-      sortOrder: number;
-      isActive: boolean;
-    };
+    const { title, sortOrder, isActive, affectsCarMatching } =
+      values as unknown as {
+        title: string;
+        sortOrder: number;
+        isActive: boolean;
+        affectsCarMatching: boolean;
+      };
 
     this.stepSubmitting.set(true);
     let operation: Promise<void>;
     if (editing) {
-      const body: Record<string, unknown> = { title, sortOrder, isActive };
+      const body: UpdateTaxiDynamicStepRequestDto = {
+        title,
+        sortOrder,
+        isActive,
+      };
       if (!editing.systemKey) {
-        // Explicit null clears the binding (nullable in the API contract, the
-        // generated SDK type drops the null variant).
-        body['carAttribute'] = values['carAttribute'] === true ? 'color' : null;
+        body.affectsCarMatching = affectsCarMatching;
       }
-      operation = this.stepsSource.updateStep(
-        editing.id,
-        body as UpdateTaxiDynamicStepRequestDto,
-      );
+      operation = this.stepsSource.updateStep(editing.id, body);
     } else {
-      const body: {
-        title: string;
-        sortOrder: number;
-        isActive: boolean;
-        carAttribute?: 'color';
-      } = { title, sortOrder, isActive };
-      if (values['carAttribute'] === true) {
-        body.carAttribute = 'color';
-      }
+      // New steps are never system steps, so the checkbox is always shown.
+      const body: CreateTaxiDynamicStepRequestDto = {
+        title,
+        sortOrder,
+        isActive,
+        affectsCarMatching,
+      };
       operation = this.stepsSource.createStep(body);
     }
     operation
@@ -422,7 +423,7 @@ export class TaxiDynamicStepsComponent implements OnInit {
       isActive: step.isActive,
     };
     if (!step.systemKey) {
-      values['carAttribute'] = step.carAttribute === 'color';
+      values['affectsCarMatching'] = step.affectsCarMatching;
     }
     this.stepForm().prefill(values);
     // The form sits at the bottom of the page: bring it into view.

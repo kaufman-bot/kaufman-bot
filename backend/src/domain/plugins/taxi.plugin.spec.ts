@@ -88,7 +88,7 @@ type FixtureStep = {
   id: string;
   title: string;
   systemKey: 'SLOT' | 'PAX' | null;
-  carAttribute: 'color' | null;
+  affectsCarMatching: boolean;
   isActive: boolean;
   sortOrder: number;
   options: FixtureOption[];
@@ -98,7 +98,7 @@ const STEP_SLOT: FixtureStep = {
   id: 'step-slot',
   title: 'Время выезда',
   systemKey: 'SLOT',
-  carAttribute: null,
+  affectsCarMatching: false,
   isActive: true,
   sortOrder: 10,
   options: [
@@ -125,7 +125,7 @@ const STEP_PAX: FixtureStep = {
   id: 'step-pax',
   title: 'Количество человек',
   systemKey: 'PAX',
-  carAttribute: null,
+  affectsCarMatching: false,
   isActive: true,
   sortOrder: 20,
   options: [
@@ -152,7 +152,7 @@ const STEP_COLOR: FixtureStep = {
   id: 'step-color',
   title: 'Выбор цвета машины',
   systemKey: null,
-  carAttribute: 'color',
+  affectsCarMatching: true,
   isActive: true,
   sortOrder: 30,
   options: [

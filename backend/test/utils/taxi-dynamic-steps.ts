@@ -25,9 +25,61 @@ export const screenOfSystemKey = (
   systemKey: 'SLOT' | 'PAX',
 ): number => 3 + seq.findIndex((item) => item.step.systemKey === systemKey);
 
-/** Screen number of the color-bound step (`carAttribute: 'color'`). */
+/** Screen number of the matching step (`affectsCarMatching`, the color filter). */
 export const screenOfColorStep = (seq: SequenceStep[]): number =>
-  3 + seq.findIndex((item) => item.step.carAttribute === 'color');
+  3 + seq.findIndex((item) => item.step.affectsCarMatching);
+
+/** The dynamic-answer ids the walk presses on the seeded steps. */
+export interface SeededOptionIds {
+  slotOptionId: string;
+  paxOptionId: string;
+  colorOptionId: string;
+}
+
+/**
+ * Option id to press on a dynamic step: the fixture ids on the system
+ * SLOT/PAX steps and the matching (color) step, the first active option
+ * on any admin-added step. Any active step shifts the numbering, so the
+ * walk follows the live sequence order instead of assuming the seeds.
+ */
+export const optionForStep = (
+  fx: SeededOptionIds,
+  item: SequenceStep,
+): string => {
+  if (item.step.systemKey === 'SLOT') {
+    return fx.slotOptionId;
+  }
+  if (item.step.systemKey === 'PAX') {
+    return fx.paxOptionId;
+  }
+  return item.step.affectsCarMatching ? fx.colorOptionId : item.options[0]!.id;
+};
+
+/**
+ * The snapshot row the wizard records for the pressed option of a
+ * sequence step (`stepId`/`stepTitle`/`optionId`/`optionLabel`) — lets
+ * callers build the full expected `dynamicChoices` array from the same
+ * sequence the walk pressed.
+ */
+export const expectedChoice = (
+  item: SequenceStep,
+  optionId: string,
+): {
+  stepId: string;
+  stepTitle: string;
+  optionId: string;
+  optionLabel: string;
+} => {
+  const option =
+    item.options.find((candidate) => candidate.id === optionId) ??
+    item.options[0]!;
+  return {
+    stepId: item.step.id,
+    stepTitle: item.step.title,
+    optionId,
+    optionLabel: option.label,
+  };
+};
 
 /** Services screen: the first screen after the dynamic sequence. */
 export const screenOfServices = (seq: SequenceStep[]): number => 3 + seq.length;

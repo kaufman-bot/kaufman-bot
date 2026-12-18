@@ -245,7 +245,7 @@ export class SeedService implements OnApplicationBootstrap {
           this.prisma.taxiDynamicStep.create({
             data: {
               title: 'Выбор цвета машины',
-              carAttribute: 'color',
+              affectsCarMatching: true,
               sortOrder: 30,
               options: {
                 create: [

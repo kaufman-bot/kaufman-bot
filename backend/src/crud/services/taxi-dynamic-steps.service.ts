@@ -1,8 +1,4 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-} from '@nestjs/common';
+import { ConflictException, Injectable } from '@nestjs/common';
 import type {
   TaxiDynamicOption,
   TaxiDynamicStep,
@@ -23,15 +19,10 @@ import {
 
 /**
  * Step row with the nested options included (ordered for the wizard). The
- * two dictionary columns are narrowed to the values this service writes
- * through `requireCarAttribute`/Prisma enums: carAttribute ∈ {null, 'color'},
- * systemKey ∈ {'SLOT', 'PAX', null}.
+ * `systemKey` column is narrowed to the values this service writes: systemKey
+ * ∈ {'SLOT', 'PAX', null} (`affectsCarMatching` is a plain boolean).
  */
-export type TaxiDynamicStepWithOptions = Omit<
-  TaxiDynamicStep,
-  'carAttribute' | 'systemKey'
-> & {
-  carAttribute: 'color' | null;
+export type TaxiDynamicStepWithOptions = Omit<TaxiDynamicStep, 'systemKey'> & {
   systemKey: 'SLOT' | 'PAX' | null;
   options: TaxiDynamicOption[];
 };
@@ -76,22 +67,14 @@ export class TaxiDynamicStepsService extends CrudService<
     return { steps: rows };
   }
 
-  /** Only null (no binding) or 'color' is a legal carAttribute. */
-  private requireCarAttribute(value: unknown, field: string): 'color' | null {
-    if (value !== null && value !== 'color') {
-      throw new BadRequestException(`${field} must be null or "color"`);
-    }
-    return value;
-  }
-
   protected async validateCreate(
     dto: CreateTaxiDynamicStepRequestDto,
   ): Promise<Record<string, unknown>> {
     return {
       title: requireNonEmptyString(dto.title, 'title', 100),
-      carAttribute: this.requireCarAttribute(
-        dto.carAttribute ?? null,
-        'carAttribute',
+      affectsCarMatching: requireBoolean(
+        dto.affectsCarMatching ?? false,
+        'affectsCarMatching',
       ),
       isActive: dto.isActive ?? true,
       sortOrder: requireNonNegativeInt(dto.sortOrder ?? 0, 'sortOrder'),
@@ -106,10 +89,10 @@ export class TaxiDynamicStepsService extends CrudService<
     if (dto.title !== undefined) {
       data.title = requireNonEmptyString(dto.title, 'title', 100);
     }
-    if (dto.carAttribute !== undefined) {
-      data.carAttribute = this.requireCarAttribute(
-        dto.carAttribute,
-        'carAttribute',
+    if (dto.affectsCarMatching !== undefined) {
+      data.affectsCarMatching = requireBoolean(
+        dto.affectsCarMatching,
+        'affectsCarMatching',
       );
     }
     if (dto.isActive !== undefined) {

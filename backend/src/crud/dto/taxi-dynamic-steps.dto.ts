@@ -2,10 +2,10 @@ import { ApiProperty } from '@nestjs/swagger';
 
 /**
  * DTOs of the taxi dynamic wizard steps (change add-taxi-dynamic-steps).
- * Only field *shapes* live here — all value rules (non-empty title, allowed
- * `carAttribute` values, positive `value` on system PAX options) are enforced
- * in the per-resource CrudService descendants in `../services/`, mirroring
- * the controller-dto-swagger / service-layer-split conventions.
+ * Only field *shapes* live here — all value rules (non-empty title,
+ * boolean `affectsCarMatching`, positive `value` on system PAX options) are
+ * enforced in the per-resource CrudService descendants in `../services/`,
+ * mirroring the controller-dto-swagger / service-layer-split conventions.
  */
 
 /* --------------------------------- options --------------------------------- */
@@ -119,8 +119,8 @@ export class UpdateTaxiDynamicOptionRequestDto {
  * Dynamic wizard step managed by the admin. Former dictionaries «Время
  * выезда» and «Количество человек» are system steps of the same mechanism
  * (`systemKey` marks them: protected from deletion, machine value on their
- * options). `carAttribute: color` makes car assignment filter free cars by
- * the chosen option label.
+ * options). `affectsCarMatching` makes car assignment filter free cars by
+ * the chosen option label (which must equal the car color).
  */
 export class TaxiDynamicStepDto {
   @ApiProperty({
@@ -132,12 +132,10 @@ export class TaxiDynamicStepDto {
 
   @ApiProperty({
     description:
-      'Car attribute the choice filters the auto-assignment by; the only allowed value is `color`',
-    required: false,
-    nullable: true,
-    enum: ['color'],
+      'Whether the chosen option filters the car auto-assignment (the option label must equal the car color)',
+    default: false,
   })
-  carAttribute?: 'color' | null;
+  affectsCarMatching: boolean;
 
   @ApiProperty({
     description:
@@ -194,12 +192,11 @@ export class CreateTaxiDynamicStepRequestDto {
   title: string;
 
   @ApiProperty({
-    description: 'Car attribute the choice filters by; null means no binding',
+    description: 'Whether the choice filters the car auto-assignment',
     required: false,
-    nullable: true,
-    enum: ['color'],
+    default: false,
   })
-  carAttribute?: 'color' | null;
+  affectsCarMatching?: boolean;
 
   @ApiProperty({ required: false, default: true })
   isActive?: boolean;
@@ -218,13 +215,10 @@ export class UpdateTaxiDynamicStepRequestDto {
   title?: string;
 
   @ApiProperty({
-    description:
-      'Car attribute the choice filters by; explicit null clears the binding',
+    description: 'Whether the choice filters the car auto-assignment',
     required: false,
-    nullable: true,
-    enum: ['color'],
   })
-  carAttribute?: 'color' | null;
+  affectsCarMatching?: boolean;
 
   @ApiProperty({ required: false })
   isActive?: boolean;

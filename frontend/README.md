@@ -92,29 +92,6 @@ derived from the `deliveredTo` list the API reports on every message:
   (`веб-чат` / `Telegram`).
 - **Legacy rows** (`channel = null`) render without a badge.
 
-### Conversation views in `/chat`
-
-The user chat page has a left sidebar of **conversation views**:
-[`src/app/domain/chat/chat-views.ts`](src/app/domain/chat/chat-views.ts)
-builds the list from the message history and the session profile — «Вся
-переписка» (everything, the default) and «Мок-сервер бот» (the web channel)
-are always present, followed by one entry per Telegram bot seen in the dialog
-(keyed by the `botName` channel snapshot) plus the profile's assigned bot even
-before any message with it exists.
-
-View membership follows the channel snapshot, not `deliveredTo`: `WEB`
-messages belong to the mock-bot view, `TELEGRAM` messages with a bot name to
-that bot's view, and legacy rows without a snapshot stay visible only in «Вся
-переписка» (the delivery copies in `deliveredTo` deliberately do not spread a
-reply across views). The message list is a derived filter over the single SSE
-stream, so live replies appear inside the open view, replies from other bots
-stay hidden until their view is opened, and edit-in-place events still rewrite
-the existing bubble in place.
-
-The composer is disabled inside a Telegram view with a hint — a message sent
-from the web UI would be recorded with `channel = WEB` and land in the wrong
-thread; write to the bot in Telegram instead.
-
 ### Replies with a quote
 
 In `/mock-bot` every incoming user message has a **«Ответить»** button (text
@@ -162,8 +139,8 @@ with `400`/`409` errors surfaced through the shared `ApiError` helper:
 - **Dynamic steps** — wizard step cards with their nested option tables
   (add/edit/delete options; the system «Время выезда» and «Количество
   человек» steps hide deletion, PAX options carry the passenger count, the
-  «Фильтр по цвету машины» checkbox binds a step to the car-assignment
-  color filter);
+  «Влиять на подбор машины» checkbox makes the step filter the car
+  auto-assignment);
 - **Drivers** — driver cards with nested cars (plate, seats, feature
   checkboxes); the card header carries «Изменить» (activates the bottom edit
   form and scrolls to it) and «Удалить» (delete with confirmation);

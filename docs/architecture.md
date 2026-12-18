@@ -176,8 +176,8 @@ operationId })` со старым значением), поэтому сгене
 - `TaxiCarAssignmentService.findFreeCar` — use-case подбора машины (design
   D11): активность машины и водителя, `seats >= passengerCount` (фильтр
   опускается, когда живого ответа системного шага «Количество человек» нет —
-  D5), точное совпадение `color` из шага с `carAttribute: 'color'` (машина
-  без цвета не совпадает никогда), покрытие всех запрошенных
+  D5), точное совпадение `color` из шага с флагом `affectsCarMatching`
+  (машина без цвета не совпадает никогда), покрытие всех запрошенных
   `isCarFeature`-услуг, «свободна» = нет заказа в `NEW`/`CONFIRMED`, best-fit
   (минимум достаточных мест, ничья — по времени создания); работает и внутри
   транзакции вызывающего (подтверждение визарда).
@@ -327,7 +327,7 @@ e2e-тесты (ActivityHelper поверх SDK)
 | `TaxiCity`             | Город маршрута: `name` unique, **`distanceKm`** (километраж от первой точки — вход авторасчёта цен, D5), `isActive`, `sortOrder`                                                                                                                                                                                                    |
 | `TaxiExtraService`     | Доп. услуга визарда: `name` unique, `surcharge`, **`isCarFeature`** — услуга-возможность машины (m-n `TaxiCar.features`); не-возможности подбор машины не ограничивают                                                                                                                                                              |
 | `TaxiCityPrice`        | Цена unordered-пары городов, нормализованная (`fromCityId < toCityId`) — симметрична по построению (D6); cascade по обоим городам                                                                                                                                                                                                   |
-| `TaxiDynamicStep`      | Шаг визарда: `title`, `carAttribute` (`'color'` или null — фильтр подбора по цвету), `isActive`, `sortOrder`, `systemKey` (`'SLOT'`/`'PAX'`/null — защищённые системные шаги, DELETE → 409)                                                                                                                                         |
+| `TaxiDynamicStep`      | Шаг визарда: `title`, `affectsCarMatching` (булев — влияет ли выбор варианта на автоподбор), `isActive`, `sortOrder`, `systemKey` (`'SLOT'`/`'PAX'`/null — защищённые системные шаги, DELETE → 409)                                                                                                                                 |
 | `TaxiDynamicOption`    | Вариант шага: `label`, `value` (число пассажиров — обязательное положительное только на PAX), `isActive`, `sortOrder`, FK → шаг (`Cascade`)                                                                                                                                                                                         |
 | `TaxiDriver`           | Водитель: `fullName`, `phone`, `isActive`; удаление каскадно сносит машины                                                                                                                                                                                                                                                          |
 | `TaxiCar`              | Машина: `plate` unique, **`seats`** (обязательная вместимость для подбора, D11), `features` m-n → `isCarFeature`-услуги, cascade по водителю                                                                                                                                                                                        |
@@ -512,8 +512,8 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
 Подтверждение одной транзакцией
 считает цену пары (`TaxiPriceMatrixService.pairPrice`), наценки услуг и
 подбирает машину (`TaxiCarAssignmentService.findFreeCar` — вместимость только
-по живому PAX-ответу, цвет — по живому ответу шага с
-`carAttribute: 'color'`, design D5/D11): нет
+по живому PAX-ответу, цвет — по живому ответу шага с флагом
+`affectsCarMatching`, design D5/D11): нет
 цены или свободной машины — отказ-реплика с сохранением черновика (после
 освобождения машины повторное «Подтвердить» завершает заказ); в заказ
 фиксируются снимки (города, `departureSlotLabel`/`passengerCount` из

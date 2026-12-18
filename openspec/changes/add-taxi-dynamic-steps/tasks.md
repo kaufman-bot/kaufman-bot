@@ -18,6 +18,14 @@
 
 - [x] 4.1 E2E `taxi-wizard` и `taxi-admin`: фикстуры создают варианты динамических шагов вместо слотов/вариантов пассажиров (общий хелпер, test-spawned ADMIN-ключ, cleanup по канону e2e-fixture-hygiene, ничего не трогает данные засиженного админа); проверки: сценарий с шагом «Выбор цвета машины» — подбор машины по цвету (есть чёрная → назначена, нет → отказ «нет свободной машины» с сохранением черновика), защита системных шагов (DELETE → 409), нумерация «Шаг N/M» в текстах шагов, «Назад» с динамического шага и сброс нижестоящих, бюджет payload ≤ 64 байт (кнопка варианта проходит через Telegram-мост). Проверка: полный прогон e2e против живого бэкенда зелёный; юнит-прогоны бэкенда и фронта, oxlint и prettier чисто.
 
+## 5. Ревизия контракта: булев флаг `affectsCarMatching` вместо привязки `carAttribute`
+
+Ревизия пользователя: цвет на уровне шага не при чём — шаг либо влияет на фильтрацию при матчинге, либо нет. Механика (совпадение подписи варианта с цветом машины) остаётся внутренней реализацией.
+
+- [x] 5.1 Бэкенд: SQL-миграция `20261218193906_dynamic_step_affects_car_matching` (ADD COLUMN `affectsCarMatching BOOLEAN NOT NULL DEFAULT false`, бэкфилл `carAttribute = 'color'` → `true`, DROP COLUMN `carAttribute`; применена `migrate deploy`, `prisma generate`); `schema.prisma`; DTO (boolean с default false); сервис (requireBoolean в create/update, requireCarAttribute удалён); контроллер (400-описание); плагин (предикат по флагу); car-assignment (источник — живой ответ шага с флагом); сид примерного шага (`affectsCarMatching: true`) и юнит-спеки (валидации не-boolean 400, default false); e2e (BOGUS_FLAG 400, PATCH true, предикаты по флагу); регенерация `swagger.json` + SDK. Проверка: `npm test` 397/397, lint 0/0, `tsc --noEmit` чисто, полный e2e 15 файлов 161/161 (бут на :3010 через `E2E_BASE_URL`, чужой dev-стек на :3000 не тронут).
+- [x] 5.2 Фронтенд: чекбокс «Влиять на подбор машины» (key `affectsCarMatching`), мета «влияет на подбор»/«не влияет на подбор», типизированные тела create/update без Record-каста и explicit-null (булев false сбрасывает влияние), prefill флагом; Jest-спек (сид с флагом, data-key, ожидания true/false). Проверка: Jest 212/212, `ng build` успешен.
+- [x] 5.3 Артефакты и доки: proposal/design/specs (`taxi-dynamic-steps`, `taxi-order-wizard`) переведены на флаг (с привязкой-альтернативой как отклонённой ревизией); `backend/README.md`, `frontend/README.md`, `docs/architecture.md`; e2e-ходки порядок-агностичны (walkWizardTo/pressThroughDynamics/optionForStep/expectedChoice) — переживают любые активные шаги, добавленные админом в общую dev-БД посреди прогонов.
+
 ## Workflow follow-up
 
 - Архивировать изменение через `/opsx:archive` только после архивации `add-taxi-plugin`: main-спеки `taxi-*` появятся при её синке, иначе MODIFIED/REMOVED-дельты этого чанжа не применятся (см. proposal — Impact).

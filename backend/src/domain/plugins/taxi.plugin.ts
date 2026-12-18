@@ -595,7 +595,8 @@ export class TaxiPlugin implements BotPlugin {
 
     // Live dynamic answers only: a deactivated PAX step (or a deactivated
     // option on it) drops the capacity constraint (spec «Отключение
-    // системного шага»); a color-bound step filters the assignment (D5).
+    // системного шага»); a step flagged affectsCarMatching filters the
+    // assignment (D5).
     const { choices, passengerCount, slotLabel, color } =
       await this.liveChoices(draft);
 
@@ -777,7 +778,7 @@ export class TaxiPlugin implements BotPlugin {
     const pax = live.find((choice) => choice.option.step.systemKey === 'PAX');
     const slot = live.find((choice) => choice.option.step.systemKey === 'SLOT');
     const colorChoice = live.find(
-      (choice) => choice.option.step.carAttribute === 'color',
+      (choice) => choice.option.step.affectsCarMatching,
     );
     return {
       choices: live,

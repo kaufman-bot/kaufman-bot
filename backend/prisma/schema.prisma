@@ -347,19 +347,19 @@ model TaxiCityPrice {
  * человек" are system steps of the same mechanism: `systemKey` marks them
  * (protected from deletion in CRUD, machine value on their options). Active
  * steps embed into the order sequence between the destination city and the
- * extra services by `sortOrder`; `carAttribute` binds the chosen option to a
- * car attribute — "color" makes car assignment filter free cars by the
- * chosen color.
+ * extra services by `sortOrder`; `affectsCarMatching` marks a step whose
+ * chosen option filters car assignment — the option label must equal the
+ * car's `color` for a car to match.
  */
 model TaxiDynamicStep {
-  id           String   @id @default(cuid())
-  title        String
-  carAttribute String?
-  systemKey    String?
-  isActive     Boolean  @default(true)
-  sortOrder    Int      @default(0)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                 String   @id @default(cuid())
+  title              String
+  affectsCarMatching Boolean  @default(false)
+  systemKey          String?
+  isActive           Boolean  @default(true)
+  sortOrder          Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
 
   options TaxiDynamicOption[]
 

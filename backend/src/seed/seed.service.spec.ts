@@ -320,11 +320,11 @@ describe('SeedService.seedTaxiDictionaries (via onApplicationBootstrap)', () => 
 
     const color = created[2] as {
       title: string;
-      carAttribute?: string;
+      affectsCarMatching?: boolean;
       options?: { create: Array<{ label: string }> };
     };
     expect(color.title).toBe('Выбор цвета машины');
-    expect(color.carAttribute).toBe('color');
+    expect(color.affectsCarMatching).toBe(true);
     expect(color.options?.create.map((o) => o.label)).toEqual([
       'белый',
       'чёрный',
