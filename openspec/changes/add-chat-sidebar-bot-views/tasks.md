@@ -11,4 +11,4 @@
 
 ## 3. Сквозная проверка
 
-- [ ] 3.1 Финальная интеграционная проверка: `npm test` и `npm run build` в frontend зелёные (сборка кладёт bundle в backend/client как обычно); `openspec validate --strict` проходит для чанжа; `git status` показывает изменения только во frontend/ и openspec/ — бэкенд, swagger.json и SDK не тронуты (решение D1).
+- [x] 3.1 Финальная интеграционная проверка: `npm test` и `npm run build` в frontend зелёные (сборка кладёт bundle в backend/client как обычно); `openspec validate --strict` проходит для чанжа; `git status` показывает изменения только во frontend/ и openspec/ — бэкенд, swagger.json и SDK не тронуты (решение D1).
