@@ -25,6 +25,28 @@
 
 [Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
 
+## Source layout: `crud/` vs `domain/`
+
+`backend/src` is split into two feature zones on top of shared infrastructure
+at the `src/` root (`guards/`, `prisma/`, `constants/`, `utils/`,
+`interfaces/`, `seed/`, `app.module.ts`, `main.ts`):
+
+- `crud/` — plain entity CRUD: `controllers/`, `services/`, `dto/`. The DTO
+  contracts shared by both zones (`error.dto.ts`, `keyboard.dto.ts`) also
+  live here.
+- `domain/` — business logic and use-cases: `controllers/`, `services/`,
+  `dto/`, `plugins/`.
+
+Dependency rule: **crud → domain is forbidden; domain → crud is allowed**.
+The couplings that violated the rule are resolved this way: business
+operations that used to sit in crud controllers (price-matrix `auto-calc`,
+user `telegram-target`) live in dedicated domain controllers on the same
+route prefix with the original `operationId`s (the OpenAPI contract and the
+generated SDK stay untouched), and the fire-and-forget webhook sync of the
+bots crud controller goes through the `BotWebhookSyncPort` interface in
+`src/interfaces/` (implementation: domain `TelegramWebhookService`, bound in
+`AppModule` via `useExisting`).
+
 ## Web Chat with Mock Bot
 
 This project includes a web chat system where users can communicate with a mock bot through a web interface, and operators can manage conversations through a console.
@@ -82,7 +104,8 @@ The `SeedService` will automatically create these users and their API keys on ap
 
 ## Bot Plugins
 
-Reactions to user chat messages live in pluggable services (`backend/src/plugins/`), not in the chat core. Every plugin:
+Reactions to user chat messages live in pluggable services
+(`backend/src/domain/plugins/`), not in the chat core. Every plugin:
 
 - implements the single `BotPlugin` interface from `bot-plugin.interface.ts` — `name`, `canHandle(content, kind)` (exact, trimmed, case-insensitive matching is up to the plugin) and `handle({ user, content, kind })` returning either reply text or `{ text, buttons }` when the reply carries an inline keyboard;
 - declares `handlesCallbacks = true` only if it also wants pressed inline buttons; without it a button payload is never offered to the plugin, so a payload colliding with a text trigger (e.g. `ping`) stays silent;
@@ -102,7 +125,10 @@ The user time zone is stored on the `User` row (`timezone`, nullable). The front
 
 The active language is stored on the same row (`language`, enum `en`/`ru`, default `en` — existing rows got it from the migration default). It is returned by `GET /auth/me`, `POST /auth/login` and `POST /auth/register` and can be updated either via `PATCH /api/v1/auth/me` or by pressing a language button in the `SettingsPlugin` chat screen.
 
-To add a new plugin: create a class implementing `BotPlugin` in `backend/src/plugins/`, register it as a plain provider in `AppModule` and add it to the `inject` list of the `BOT_PLUGINS` factory (order = priority), and cover its behavior with unit tests next to the file.
+To add a new plugin: create a class implementing `BotPlugin` in
+`backend/src/domain/plugins/`, register it as a plain provider in `AppModule`
+and add it to the `inject` list of the `BOT_PLUGINS` factory (order =
+priority), and cover its behavior with unit tests next to the file.
 
 ### Reliable delivery across restarts
 
@@ -198,7 +224,7 @@ Semantics:
 - **`botName`** — name of the Telegram bot that carried the message, captured at write time; `null` for web-chat-only paths.
 - **`operatorEmail`** — set only on console replies (`POST /api/v1/mock-bot/conversations/:userId/messages`) from the authenticated admin; user messages and plugin replies keep it `null`.
 - **Single delivery resolver** — `MessageChannelService.resolveDelivery(contextChannel, owner)`
-  ([`src/services/message-channel.service.ts`](src/services/message-channel.service.ts))
+  ([`src/domain/services/message-channel.service.ts`](src/domain/services/message-channel.service.ts))
   applies the same gate as the outgoing Telegram bridge (`telegramBotId` set,
   `telegramChatId` non-empty, `bot.isActive`) **on top of the reply's context
   channel** (design D3): only a `TELEGRAM` context with an active binding

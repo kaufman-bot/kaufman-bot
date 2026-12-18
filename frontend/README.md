@@ -54,6 +54,24 @@ ng e2e
 
 Angular CLI does not come with an end-to-end testing framework by default. You can choose one that suits your needs.
 
+## Source layout: `crud/` vs `domain/`
+
+`frontend/src/app` is split into two feature zones on top of shared
+infrastructure at the `app/` root (`app.component` with the navbar,
+`app.routes.ts`, `auth.guard.ts`, `auth.interceptor.ts`,
+`session.service.ts`, `utils/`):
+
+- `crud/` — plain entity admin screens and the shared data plumbing:
+  `telegram-bots-admin/`, the taxi dictionary pages + layout shell in
+  `taxi/`, and the generated-SDK helpers (`sdk-client.ts`, `sdk-error.ts`).
+- `domain/` — business-logic screens: `chat/`, `mock-bot/`, `dashboard/`,
+  `login/`, and the taxi use-case pages + services in `taxi/` (orders,
+  price matrix with auto-calc).
+
+Dependency rule: **crud → domain is forbidden; domain → crud is allowed** —
+mirroring the backend split (see
+[`../backend/README.md`](../backend/README.md#source-layout-crud-vs-domain)).
+
 ## Chat UI: badges, quotes and identity colors
 
 Both chat screens render the channel snapshot the API returns on every message
@@ -104,7 +122,7 @@ production bundle.
 ## Taxi admin console (`/taxi`)
 
 The taxi domain has an operator UI at [`/taxi`](src/app/app.routes.ts): the
-[`TaxiAdminLayoutComponent`](src/app/taxi-admin/taxi-admin-layout.component.ts)
+[`TaxiAdminLayoutComponent`](src/app/crud/taxi/taxi-admin-layout.component.ts)
 shell is guarded once with `requireAdminGuard` in `app.routes.ts` (the
 children inherit it), renders a seven-item sidebar with `routerLinkActive`
 highlighting and a nested `<router-outlet>`. Every page is a lazy child route
@@ -130,11 +148,14 @@ with `400`/`409` errors surfaced through the shared `ApiError` helper:
   NEW+CONFIRMED orders) and a status select.
 
 The user-facing half of the domain is the chat wizard plugin — see
-[`../backend/README.md`](../backend/README.md#taxi-ordering).
-[`TaxiService`](src/app/taxi-admin/taxi.service.ts) wraps the generated
-OpenAPI SDK for every page; Jest specs cover the layout (sidebar, guard,
-navbar link) and the key pages (`npm test`), `npm run build` verifies the
-bundle.
+[`../backend/README.md`](../backend/README.md#taxi-ordering). The generated
+OpenAPI SDK is wrapped by three services: the catalog data-source
+[`TaxiCatalogService`](src/app/crud/taxi/taxi-catalog.service.ts) feeds the
+dictionary pages, [`TaxiPricingService`](src/app/domain/taxi/taxi-pricing.service.ts)
+drives the price matrix and
+[`TaxiOrdersService`](src/app/domain/taxi/taxi-orders.service.ts) handles the
+order table; Jest specs cover the layout (sidebar, guard, navbar link) and
+the key pages (`npm test`), `npm run build` verifies the bundle.
 
 ## Additional Resources
 

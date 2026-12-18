@@ -592,8 +592,8 @@ jsdom **не** знает `EventSource`; заглушка вынесена в
 именованное событие — `es.addEventListener('Date', ...)` как fallback.
 
 Пример —
-[`backend/src/controllers/time.controller.ts`](../backend/src/controllers/time.controller.ts),
-[`frontend/src/app/dashboard.service.ts`](../frontend/src/app/dashboard.service.ts).
+[`backend/src/domain/controllers/time.controller.ts`](../backend/src/domain/controllers/time.controller.ts),
+[`frontend/src/app/domain/dashboard/dashboard.service.ts`](../frontend/src/app/domain/dashboard/dashboard.service.ts).
 
 ---
 
@@ -802,7 +802,7 @@ be in the list of open requests».
 `inputmode="numeric"`, не полагаясь на `NumberValueAccessor`: сигнал остаётся
 строкой, «abc» не съедается браузером до валидации (сообщение «целое число
 ≥ 0» показывается корректно). Паттерн —
-[`cities.component.ts`](../frontend/src/app/taxi-admin/cities.component.ts)
+[`cities.component.ts`](../frontend/src/app/crud/taxi/cities.component.ts)
 (поля distanceKm/surcharge/count). Альтернатива — `String($event ?? '')` в
 каждом `ngModelChange` — не используется из-за шаблонного шума.
 
@@ -833,7 +833,7 @@ FormControl остаются пустыми, DOM-значение — тоже; 
 **Fix.** Перед программным вводом дренировать очередь:
 `await fixture.whenStable()` (или явный `await Promise.resolve()`) после
 первого `fixture.detectChanges()`. Паттерн —
-[`cities.component.spec.ts`](../frontend/src/app/taxi-admin/cities.component.spec.ts),
+[`cities.component.spec.ts`](../frontend/src/app/crud/taxi/cities.component.spec.ts),
 первая строка `fillForm`. Альтернатива — задавать состояние через сигналы
 компонента (`formName.set(...)`) вместо DOM-событий, но тогда не
 тестируется view→model-плайн.
@@ -859,7 +859,7 @@ Jest-спеке), хотя данные в сигнале есть. Ошибок
 **Fix.** Для lookup-таблиц, используемых в шаблонах, строить `Record` через
 `Object`-литерал вместо `Map`: индексация `record[key]` в шаблоне работает.
 Паттерн — `cityById` в
-[`prices.component.ts`](../frontend/src/app/taxi-admin/prices.component.ts).
+[`prices.component.ts`](../frontend/src/app/domain/taxi/prices.component.ts).
 Если нужен именно `Map` — вызывать `.get()` явно в шаблоне.
 
 **Boundary.** Шаблонные выражения с индексацией. В TypeScript-коде
@@ -882,7 +882,7 @@ Jest-спеке), хотя данные в сигнале есть. Ошибок
 
 **Fix.** Выносить преобразование в метод компонента:
 `carFeaturesLabel(car)` в
-[`drivers.component.ts`](../frontend/src/app/taxi-admin/drivers.component.ts)
+[`drivers.component.ts`](../frontend/src/app/crud/taxi/drivers.component.ts)
 вместо inline `car.features.map((f) => ...)` в шаблоне. Плоские вызовы
 (`join`, тернарники) в шаблонах допустимы.
 
@@ -914,7 +914,7 @@ Angular с поддержкой функций в шаблонах (экспер
 `mockImplementationOnce(async () => { throw new TaxiApiError('...') })` —
 async-функция возвращает promise того же реалма, что и `await` компонента.
 Паттерн —
-[`orders.component.spec.ts`](../frontend/src/app/taxi-admin/orders.component.spec.ts),
+[`orders.component.spec.ts`](../frontend/src/app/domain/taxi/orders.component.spec.ts),
 тест «shows the API error and restores the row status on failure».
 
 **Boundary.** Тесты Angular-компонентов с зоной и rejection-моками jest.

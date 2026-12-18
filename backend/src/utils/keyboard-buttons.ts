@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { KeyboardButtonDto } from '../dto/keyboard.dto.js';
+import { KeyboardButtonDto } from '../crud/dto/keyboard.dto.js';
 
 /** Maximum number of inline keyboard buttons per message or preset. */
 export const MAX_BUTTONS = 12;

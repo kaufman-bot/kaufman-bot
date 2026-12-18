@@ -1,4 +1,4 @@
-import type { KeyboardButtonDto } from '../dto/keyboard.dto.js';
+import type { KeyboardButtonDto } from '../crud/dto/keyboard.dto.js';
 
 /**
  * Narrow interface for sending messages and answering callbacks via a

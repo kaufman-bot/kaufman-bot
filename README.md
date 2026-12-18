@@ -233,12 +233,8 @@ kaufman-bot/
 │   │   ├── app/
 │   │   │   ├── app.routes.ts             # /login, /chat, /mock-bot, /telegram-bots, /taxi/*
 │   │   │   ├── session.service.ts        # сессия на signal + localStorage, переживает F5
-│   │   │   ├── dashboard.service.ts      # базовый URL /api/v1, health, время
-│   │   │   ├── chat.service.ts           # веб-чат + SSE /chat/stream
-│   │   │   ├── mock-bot.service.ts       # консоль оператора + SSE /mock-bot/stream
-│   │   │   ├── telegram-bots-admin.service.ts  # реестр ботов, цели транспорта
-│   │   │   ├── taxi-admin/               # страницы админки такси + taxi.service.ts
-│   │   │   ├── chat/ mock-bot/ navbar/ login/ dashboard/  # standalone-компоненты
+│   │   │   ├── crud/                     # CRUD-зона: справочники такси + layout, telegram-bots-admin, sdk-client/sdk-error
+│   │   │   ├── domain/                   # доменная зона: chat, mock-bot, dashboard, login, taxi orders/prices + их сервисы
 │   │   │   └── utils/                   # бейджи идентичности, разбор ошибок API
 │   │   └── proxy.conf.json  # Прокси /api на backend
 │   ├── e2e/                # Playwright-спеки (e2e против живого прод-стека)
@@ -1208,7 +1204,7 @@ cd frontend && npm run test:e2e:dev
 
 Чат, консоль, реестр Telegram-ботов и раздел `/taxi` в Playwright не входят — их
 держат Jest-спеки компонентов (`chat`, `mock-bot`, `telegram-bots-admin`,
-`taxi-admin/*`, `session-restore`), а сквозные сценарии живут в backend-e2e. В
+`taxi/*`, `session-restore`), а сквозные сценарии живут в backend-e2e. В
 компонентных тестах в частности закреплены бейджи канала доставки (отправка и
 фактическая доставка), подпись оператора почтой, рендер inline-клавиатуры и
 правка пузыря на SSE-событии `edited` без дублирования сообщения.
