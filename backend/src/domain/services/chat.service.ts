@@ -1,54 +1,38 @@
-import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { filter } from 'rxjs/operators';
-import {
-  ButtonCallbackRequestDto,
-  ChatMessageDto,
-  ChatStreamEventDto,
-  MessageQuoteDto,
-} from '../dto/chat.dto.js';
+import { ConflictError, NotFoundError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import type { Message, User } from '../../generated/prisma/client.js';
 import {
   MessageChannel,
   MessageKind,
   MessageSenderRole,
 } from '../../generated/prisma/enums.js';
-import type { BotPluginSourceKind } from '../plugins/bot-plugin.interface.js';
-import { BotPluginsService } from '../plugins/bot-plugins.service.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
-  MAX_CALLBACK_LENGTH,
-  toButtons,
-} from '../../utils/keyboard-buttons.js';
+  callbackDataErrorCode,
+  callbackDataSchema,
+} from '../../schemas/callback-data.schema.js';
+import { chatEventSchema } from '../../schemas/chat-event.schema.js';
+import { chatMessageSchema } from '../../schemas/chat-message.schema.js';
+import { chatStreamEventSchema } from '../../schemas/chat-stream-event.schema.js';
 import {
-  ChatEvent,
-  ChatEventsService,
-  MessageReplySnapshot,
-} from './chat-events.service.js';
-import { deriveDeliveredTo } from './message-channel.service.js';
-
-/** Maximum length of a message content after trimming. */
-const MAX_CONTENT_LENGTH = 4000;
-
-/**
- * Transport source of an inbound user message. The web chat is the default;
- * the Telegram bridge passes the bot name so the snapshot records which bot
- * received the message, plus the Telegram `message_id` so later replies can
- * reference the exact message (design D1: USER = source channel + snapshot).
- */
-export type MessageSource =
-  | { channel: 'WEB' }
-  | {
-      channel: 'TELEGRAM';
-      botName: string;
-      telegramMessageId: number | null;
-    };
+  messageContentErrorCode,
+  messageContentSchema,
+} from '../../schemas/message-content.schema.js';
+import {
+  ButtonCallbackRequestDto,
+  ChatMessageDto,
+  ChatStreamEventDto,
+} from '../dto/chat.dto.js';
+import type { ChatEvent } from '../interfaces/chat-event.interface.js';
+import type { MessageSource } from '../interfaces/message-source.interface.js';
+import type { BotPluginSourceKind } from '../plugins/bot-plugin.interface.js';
+import { BotPluginsService } from '../plugins/bot-plugins.service.js';
+import { ChatEventsService } from './chat-events.service.js';
 
 /**
  * User-side chat use cases: retrieve conversation history, send messages,
@@ -104,7 +88,7 @@ export class ChatService {
       data: { readAt: new Date() },
     });
 
-    return conversation.messages.map((msg) => this.toDto(msg));
+    return conversation.messages.map((msg) => chatMessageSchema.parse(msg));
   }
 
   /**
@@ -121,15 +105,11 @@ export class ChatService {
   ): Promise<ChatMessageDto> {
     await this.assertTransportActive(user);
 
-    const trimmed = typeof content === 'string' ? content.trim() : '';
-    if (!trimmed) {
-      throw new BadRequestException('Message content cannot be empty');
-    }
-    if (trimmed.length > MAX_CONTENT_LENGTH) {
-      throw new BadRequestException(
-        `Message content exceeds maximum length of ${MAX_CONTENT_LENGTH} characters`,
-      );
-    }
+    const trimmed = parseOrThrow(
+      messageContentSchema,
+      content,
+      messageContentErrorCode,
+    );
 
     // Lazy conversation creation: upsert ensures idempotency
     const conversation = await this.prisma.conversation.upsert({
@@ -151,8 +131,21 @@ export class ChatService {
       ...this.snapshotSource(source),
     });
 
-    const dto = this.toDto(message);
-    this.publishEvent(conversation.id, message, dto.createdAt, 'TEXT');
+    const dto = chatMessageSchema.parse(message);
+    this.chatEvents.publish(
+      chatEventSchema.parse({
+        conversationId: conversation.id,
+        messageId: message.id,
+        senderRole: message.senderRole,
+        content: message.content,
+        createdAt: dto.createdAt,
+        kind: 'TEXT',
+        buttons: message.buttons,
+        channel: message.channel,
+        botName: message.botName,
+        operatorEmail: message.operatorEmail,
+      }),
+    );
     await this.dispatchToPlugins(
       conversation.id,
       user,
@@ -184,16 +177,11 @@ export class ChatService {
   ): Promise<ChatMessageDto> {
     await this.assertTransportActive(user);
 
-    const callbackData =
-      typeof dto?.callbackData === 'string' ? dto.callbackData.trim() : '';
-    if (!callbackData) {
-      throw new BadRequestException('callbackData cannot be empty');
-    }
-    if (callbackData.length > MAX_CALLBACK_LENGTH) {
-      throw new BadRequestException(
-        `callbackData exceeds maximum length of ${MAX_CALLBACK_LENGTH} characters`,
-      );
-    }
+    const callbackData = parseOrThrow(
+      callbackDataSchema,
+      dto?.callbackData,
+      callbackDataErrorCode,
+    );
 
     const conversation = await this.prisma.conversation.upsert({
       where: { userId: user.id },
@@ -212,24 +200,25 @@ export class ChatService {
       ...this.snapshotSource(source),
     });
 
-    const dtoResult = this.toDto(message);
+    const dtoResult = chatMessageSchema.parse(message);
 
     // Publish with kind=BUTTON; ChatController#streamEvents filters these
     // out before they reach the clicking user, but MockBotController's
     // streamAll keeps them so the console sees the click live.
-    const event: ChatEvent = {
-      conversationId: conversation.id,
-      messageId: message.id,
-      senderRole: MessageSenderRole.USER,
-      content: message.content,
-      createdAt: dtoResult.createdAt,
-      kind: 'BUTTON',
-      buttons: null,
-      channel: message.channel,
-      botName: message.botName,
-      operatorEmail: message.operatorEmail,
-    };
-    this.chatEvents.publish(event);
+    this.chatEvents.publish(
+      chatEventSchema.parse({
+        conversationId: conversation.id,
+        messageId: message.id,
+        senderRole: MessageSenderRole.USER,
+        content: message.content,
+        createdAt: dtoResult.createdAt,
+        kind: 'BUTTON',
+        buttons: null,
+        channel: message.channel,
+        botName: message.botName,
+        operatorEmail: message.operatorEmail,
+      }),
+    );
 
     await this.dispatchToPlugins(
       conversation.id,
@@ -302,7 +291,7 @@ export class ChatService {
         if (event.kind === 'BUTTON') {
           return;
         }
-        subscriber.next(this.toStreamEvent(event));
+        subscriber.next(chatStreamEventSchema.parse(event));
       };
 
       // First, resolve the user's conversation (may not exist yet)
@@ -347,16 +336,19 @@ export class ChatService {
   }
 
   /**
-   * Retrieves a conversation by user ID. Throws NotFoundException if the
-   * conversation does not exist. Used by MockBotService to validate that
-   * the target user has a conversation.
+   * Retrieves a conversation by user ID. Throws the domain NotFoundError
+   * (404) if the conversation does not exist. Used by MockBotService to
+   * validate that the target user has a conversation.
    */
   async getConversationByUserId(userId: string) {
     const conversation = await this.prisma.conversation.findUnique({
       where: { userId },
     });
     if (!conversation) {
-      throw new NotFoundException('Conversation not found for this user');
+      throw new NotFoundError(
+        ERROR_CODES.CHAT_CONVERSATION_NOT_FOUND,
+        ERROR_MESSAGES.CHAT_CONVERSATION_NOT_FOUND,
+      );
     }
     return conversation;
   }
@@ -395,109 +387,12 @@ export class ChatService {
     }
   }
 
-  private toDto(message: {
-    id: string;
-    conversationId: string;
-    senderRole: MessageSenderRole;
-    content: string;
-    buttons?: unknown;
-    readAt: Date | null;
-    createdAt: Date;
-    channel?: MessageChannel | null;
-    botName?: string | null;
-    operatorEmail?: string | null;
-    replyTo?: {
-      id: string;
-      senderRole: MessageSenderRole;
-      content: string;
-    } | null;
-  }): ChatMessageDto {
-    return new ChatMessageDto({
-      id: message.id,
-      conversationId: message.conversationId,
-      senderRole: message.senderRole,
-      content: message.content,
-      buttons: toButtons(message.buttons),
-      channel: message.channel ?? null,
-      botName: message.botName ?? null,
-      operatorEmail: message.operatorEmail ?? null,
-      replyTo: message.replyTo
-        ? new MessageQuoteDto({
-            id: message.replyTo.id,
-            senderRole: message.replyTo.senderRole as 'USER' | 'BOT',
-            content: message.replyTo.content,
-          })
-        : null,
-      deliveredTo: deriveDeliveredTo(
-        message.channel ?? null,
-        message.senderRole as 'USER' | 'BOT',
-      ),
-      readAt: message.readAt?.toISOString() ?? null,
-      createdAt: message.createdAt.toISOString(),
-    });
-  }
-
-  private toStreamEvent(event: ChatEvent): ChatStreamEventDto {
-    return new ChatStreamEventDto({
-      messageId: event.messageId,
-      conversationId: event.conversationId,
-      senderRole: event.senderRole,
-      content: event.content,
-      buttons: event.buttons ?? null,
-      channel: event.channel ?? null,
-      botName: event.botName ?? null,
-      operatorEmail: event.operatorEmail ?? null,
-      edited: event.edited ?? false,
-      replyTo: event.replyTo ? this.toQuoteDto(event.replyTo) : null,
-      deliveredTo: deriveDeliveredTo(event.channel ?? null, event.senderRole),
-      createdAt: event.createdAt,
-    });
-  }
-
-  /** User-facing subset of the reply snapshot exposed in DTOs. */
-  private toQuoteDto(replyTo: MessageReplySnapshot): MessageQuoteDto {
-    return new MessageQuoteDto({
-      id: replyTo.id,
-      senderRole: replyTo.senderRole,
-      content: replyTo.content,
-    });
-  }
-
-  private publishEvent(
-    conversationId: string,
-    message: {
-      id: string;
-      senderRole: MessageSenderRole;
-      content: string;
-      buttons?: unknown;
-      createdAt: Date;
-      channel?: MessageChannel | null;
-      botName?: string | null;
-      operatorEmail?: string | null;
-    },
-    createdAtIso: string,
-    kind: 'TEXT' | 'BUTTON' = 'TEXT',
-  ): void {
-    const event: ChatEvent = {
-      conversationId,
-      messageId: message.id,
-      senderRole: message.senderRole,
-      content: message.content,
-      createdAt: createdAtIso,
-      kind,
-      buttons: toButtons(message.buttons),
-      channel: message.channel ?? null,
-      botName: message.botName ?? null,
-      operatorEmail: message.operatorEmail ?? null,
-    };
-    this.chatEvents.publish(event);
-  }
-
   /**
    * Transport gate (design D4): if the user is assigned to a Telegram bot
-   * and that bot is disabled (isActive === false), throw ConflictException
-   * (409) before any message is written or dispatched. Mock-target users
-   * (telegramBotId === null) and active-bot users pass through unchanged.
+   * and that bot is disabled (isActive === false), throw the domain
+   * ConflictError (409) before any message is written or dispatched.
+   * Mock-target users (telegramBotId === null) and active-bot users pass
+   * through unchanged.
    */
   private async assertTransportActive(user: User): Promise<void> {
     if (user.telegramBotId == null) return;
@@ -511,8 +406,9 @@ export class ChatService {
     if (!bot) return;
 
     if (!bot.isActive) {
-      throw new ConflictException(
-        'Telegram bot is disabled — switch the bot on or change your target',
+      throw new ConflictError(
+        ERROR_CODES.CHAT_TRANSPORT_DISABLED,
+        ERROR_MESSAGES.CHAT_TRANSPORT_DISABLED,
       );
     }
   }

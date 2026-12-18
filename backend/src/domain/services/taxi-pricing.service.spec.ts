@@ -1,6 +1,25 @@
-import { BadRequestException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TaxiPricingService } from './taxi-pricing.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const cityFindMany = vi.fn().mockResolvedValue([]);
@@ -108,12 +127,16 @@ describe('TaxiPricingService', () => {
 
     it('rejects when fewer than two active cities exist (400)', async () => {
       prisma.cityFindMany.mockResolvedValue([ROUTE[0]]);
-      await expect(service.autoCalc({ price: 100 })).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.autoCalc({ price: 100 }),
+        ERROR_CODES.TAXI_AUTO_CALC_CITIES,
+        ERROR_MESSAGES.TAXI_AUTO_CALC_CITIES,
       );
       prisma.cityFindMany.mockResolvedValue([]);
-      await expect(service.autoCalc({ price: 100 })).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.autoCalc({ price: 100 }),
+        ERROR_CODES.TAXI_AUTO_CALC_CITIES,
+        ERROR_MESSAGES.TAXI_AUTO_CALC_CITIES,
       );
     });
 
@@ -122,17 +145,23 @@ describe('TaxiPricingService', () => {
         { id: 'a', name: 'A', distanceKm: 100, isActive: true },
         { id: 'b', name: 'B', distanceKm: 100, isActive: true },
       ]);
-      await expect(service.autoCalc({ price: 100 })).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.autoCalc({ price: 100 }),
+        ERROR_CODES.TAXI_AUTO_CALC_EXTREME,
+        ERROR_MESSAGES.TAXI_AUTO_CALC_EXTREME,
       );
     });
 
     it('rejects an invalid entered price (400)', async () => {
-      await expect(service.autoCalc({ price: -5 })).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.autoCalc({ price: -5 }),
+        ERROR_CODES.TAXI_PRICE_NON_NEGATIVE,
+        ERROR_MESSAGES.TAXI_PRICE_NON_NEGATIVE,
       );
-      await expect(service.autoCalc({ price: 1.2 })).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.autoCalc({ price: 1.2 }),
+        ERROR_CODES.TAXI_PRICE_NON_NEGATIVE,
+        ERROR_MESSAGES.TAXI_PRICE_NON_NEGATIVE,
       );
     });
   });

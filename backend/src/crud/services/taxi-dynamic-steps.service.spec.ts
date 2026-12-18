@@ -1,10 +1,25 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TaxiDynamicStepsService } from './taxi-dynamic-steps.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const stepFindUnique = vi.fn();
@@ -70,17 +85,21 @@ describe('TaxiDynamicStepsService', () => {
   });
 
   it('rejects an empty title with 400', async () => {
-    await expect(service.create({ title: '   ' })).rejects.toThrow(
-      BadRequestException,
+    await expectDomainError(
+      service.create({ title: '   ' }),
+      ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+      ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('title'),
     );
     expect(prisma.stepCreate).not.toHaveBeenCalled();
   });
 
   it('rejects a non-boolean affectsCarMatching with 400', async () => {
     for (const bad of ['color', 'true', 1]) {
-      await expect(
+      await expectDomainError(
         service.create({ title: 'X', affectsCarMatching: bad as never }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.VALIDATION_BOOLEAN,
+        ERROR_MESSAGES.VALIDATION_BOOLEAN('affectsCarMatching'),
+      );
     }
     expect(prisma.stepCreate).not.toHaveBeenCalled();
   });
@@ -130,8 +149,10 @@ describe('TaxiDynamicStepsService', () => {
 
   it('throws 404 for an unknown step', async () => {
     prisma.stepFindUnique.mockResolvedValue(null);
-    await expect(service.update('nope', { isActive: false })).rejects.toThrow(
-      NotFoundException,
+    await expectDomainError(
+      service.update('nope', { isActive: false }),
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND('Dynamic step'),
     );
   });
 
@@ -142,7 +163,11 @@ describe('TaxiDynamicStepsService', () => {
       systemKey: 'SLOT',
     });
 
-    await expect(service.remove('step-1')).rejects.toThrow(ConflictException);
+    await expectDomainError(
+      service.remove('step-1'),
+      ERROR_CODES.TAXI_STEP_SYSTEM,
+      ERROR_MESSAGES.TAXI_STEP_SYSTEM('Время выезда'),
+    );
     expect(prisma.stepDelete).not.toHaveBeenCalled();
   });
 

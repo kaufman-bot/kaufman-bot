@@ -1,6 +1,25 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TaxiPriceMatrixService } from './taxi-price-matrix.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const cityFindMany = vi.fn().mockResolvedValue([]);
@@ -81,23 +100,31 @@ describe('TaxiPriceMatrixService', () => {
     });
 
     it('rejects a negative, fractional price or same-city pair with 400', async () => {
-      await expect(
+      await expectDomainError(
         service.setPairPrice('a', 'b', { price: -1 }),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
+        ERROR_CODES.TAXI_PRICE_NON_NEGATIVE,
+        ERROR_MESSAGES.TAXI_PRICE_NON_NEGATIVE,
+      );
+      await expectDomainError(
         service.setPairPrice('a', 'b', { price: 10.5 }),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
+        ERROR_CODES.TAXI_PRICE_NON_NEGATIVE,
+        ERROR_MESSAGES.TAXI_PRICE_NON_NEGATIVE,
+      );
+      await expectDomainError(
         service.setPairPrice('a', 'a', { price: 10 }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.TAXI_PRICE_CITIES_SAME,
+        ERROR_MESSAGES.TAXI_PRICE_CITIES_SAME,
+      );
       expect(prisma.cityPriceUpsert).not.toHaveBeenCalled();
     });
 
     it('rejects an unknown city with 404', async () => {
       prisma.cityFindMany.mockResolvedValue([ROUTE[0]]);
-      await expect(
+      await expectDomainError(
         service.setPairPrice('c-msk', 'ghost', { price: 10 }),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.TAXI_CITY_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_CITY_NOT_FOUND,
+      );
     });
   });
 

@@ -1,22 +1,22 @@
-import { Injectable } from '@nestjs/common';
-import type { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
-import { TaxiPriceMatrixService } from '../../crud/services/taxi-price-matrix.service.js';
+import { Injectable, Logger } from '@nestjs/common';
+import type { KeyboardButtonDto } from '../../../crud/dto/keyboard.dto.js';
+import { TaxiPriceMatrixService } from '../../../crud/services/taxi-price-matrix.service.js';
 import type {
   Language,
   TaxiCity,
   TaxiDynamicOption,
   TaxiOrder,
   User,
-} from '../../generated/prisma/client.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
-import { normalizeLanguage } from '../../utils/language.js';
-import { TaxiCarAssignmentService } from '../services/taxi-car-assignment.service.js';
+} from '../../../generated/prisma/client.js';
+import { PrismaService } from '../../../prisma/prisma.service.js';
+import { normalizeLanguage } from '../../../utils/language.js';
 import {
   BotPlugin,
   BotPluginContext,
   BotPluginReply,
   BotPluginSourceKind,
-} from './bot-plugin.interface.js';
+} from '../bot-plugin.interface.js';
+import { TaxiCarAssignmentService } from './taxi-car-assignment.service.js';
 
 /** Command that starts (or resumes) the taxi wizard (case-insensitive). */
 const TRIGGER = '/taxi';
@@ -36,7 +36,7 @@ type DraftStep = 'from' | 'to' | 'svc' | 'confirm' | `dyn:${string}`;
  * Dictionary items per page on the wizard's list steps (design D4). Sized so
  * the worst page — 8 items + back + next + done + cancel — is exactly
  * MAX_BUTTONS: a dictionary of any size renders without tripping
- * validateButtons, which the dispatcher would otherwise swallow silently
+ * buttonsSchema, which the dispatcher would otherwise swallow silently
  * (step reply dropped, the user sees nothing after the press).
  */
 const PAGE_SIZE = 8;
@@ -199,6 +199,8 @@ export class TaxiPlugin implements BotPlugin {
   readonly name = 'taxi';
   readonly handlesCallbacks = true;
 
+  private readonly logger = new Logger(TaxiPlugin.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly priceMatrix: TaxiPriceMatrixService,
@@ -223,9 +225,9 @@ export class TaxiPlugin implements BotPlugin {
       // Plugins must never break the chat pipeline: any unexpected failure
       // (dictionary changed mid-flight, transient DB error) degrades to the
       // polite "wizard inactive" reply.
-      console.error(
+      this.logger.error(
         `[TaxiPlugin] failed to handle "${context.content}":`,
-        error,
+        error instanceof Error ? error.stack : String(error),
       );
       return texts.inactive;
     }

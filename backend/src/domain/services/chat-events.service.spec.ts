@@ -1,6 +1,7 @@
 import { firstValueFrom, take, toArray } from 'rxjs';
 import { describe, expect, it, vi } from 'vitest';
-import { ChatEvent, ChatEventsService } from './chat-events.service.js';
+import type { ChatEvent } from '../interfaces/chat-event.interface.js';
+import { ChatEventsService } from './chat-events.service.js';
 
 describe('ChatEventsService', () => {
   const makeEvent = (overrides: Partial<ChatEvent> = {}): ChatEvent => ({

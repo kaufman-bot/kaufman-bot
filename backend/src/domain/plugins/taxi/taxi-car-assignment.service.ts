@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { TAXI_CAR_BUSY_STATUSES } from '../../constants/taxi.constants.js';
-import type { Prisma } from '../../generated/prisma/client.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
+import { TAXI_CAR_BUSY_STATUSES } from '../../../constants/taxi.constants.js';
+import type { Prisma } from '../../../generated/prisma/client.js';
+import { PrismaService } from '../../../prisma/prisma.service.js';
 
 /**
  * Use-case service that picks a free car for a submitted order (design D11):

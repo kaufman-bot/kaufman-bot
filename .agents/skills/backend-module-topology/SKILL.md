@@ -5,8 +5,10 @@
 The backend has **exactly one** Nest module — `AppModule`
 (`backend/src/app.module.ts`). Everything else lives either as:
 
-- a **plain provider** (services under `backend/src/services/`, plus
-  infrastructure services like `PrismaService`, `SeedService`), or
+- a **plain provider** (services under `backend/src/crud/services/` —
+  entity CRUD, and `backend/src/domain/services/` — use cases; plugin
+  handlers under `backend/src/domain/plugins/<name>/`; plus
+  infrastructure like `PrismaService`, `SeedService`), or
 - a **third-party module** imported in `AppModule.imports` (e.g.
   `ServeStaticModule.forRoot(...)`, `ObserveModule.forRoot(...)`).
 
@@ -38,46 +40,54 @@ an anchor comment in the affected file or design doc.
 ```ts
 // backend/src/app.module.ts
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { APP_FILTER } from '@nestjs/core';
+import { createObserveModule } from '@nestjs/observe';
 import { ServeStaticModule } from '@nestjs/serve-static';
-import { ObserveModule } from '@nestjs/observe';
 import { join } from 'path';
 
-import { PrismaService } from './prisma/prisma.service';
-import { SeedService } from './seed/seed.service';
-import { AuthService } from './services/auth.service';
-import { UsersService } from './services/users.service';
-import { ApiKeysService } from './services/api-keys.service';
-import { ChatService } from './services/chat.service';
-import { ChatEventsService } from './services/chat-events.service';
-import { MockBotService } from './services/mock-bot.service';
-import { ButtonPresetsService } from './services/button-presets.service';
-import { BotPluginsService } from './services/bot-plugins.service';
-import { BOT_PLUGINS } from './interfaces/bot-plugin.interface';
-import { PingPongPlugin } from './plugins/ping-pong.plugin';
-import { TimePlugin } from './plugins/time.plugin';
-// controllers ...
+import { HttpExceptionFilter } from './errors/http-exception.filter.js';
+import { BOT_PLUGINS } from './domain/plugins/bot-plugin.interface.js';
+import { BotPluginsService } from './domain/plugins/bot-plugins.service.js';
+import { PingPongPlugin } from './domain/plugins/ping-pong/ping-pong.plugin.js';
+import { SettingsPlugin } from './domain/plugins/settings/settings.plugin.js';
+import { TaxiPlugin } from './domain/plugins/taxi/taxi.plugin.js';
+import { TimePlugin } from './domain/plugins/time/time.plugin.js';
+// crud/… and domain/… controllers + services (see the actual file)
+
+export const { ObserveModule } = createObserveModule();
+const isProd = process.env.NODE_ENV === 'production';
 
 @Module({
-  imports: [ConfigModule.forRoot(), ObserveModule.forRoot(), ...(process.env.NODE_ENV === 'production' ? [ServeStaticModule.forRoot({ rootPath: join(__dirname, '..', 'client', 'browser') })] : [])],
-  controllers: [TimeController, HealthController, AuthController, ApiKeysController, AdminUsersController, ChatController, MockBotController, ButtonPresetsController],
+  imports: [
+    ObserveModule.forRoot({
+      /* … */
+    }),
+    PrismaModule,
+    SeedModule,
+    ...(isProd
+      ? [
+          ServeStaticModule.forRoot({
+            /* … */
+          }),
+        ]
+      : []),
+  ],
+  controllers: [
+    /* crud/ + domain/ controllers, in dependency order */
+  ],
   providers: [
-    PrismaService,
-    SeedService,
-    AuthService,
-    UsersService,
-    ApiKeysService,
-    ChatService,
-    ChatEventsService,
-    MockBotService,
-    ButtonPresetsService,
+    // Global filter: domain AppError kinds → HTTP statuses (400/401/403/404/409).
+    { provide: APP_FILTER, useClass: HttpExceptionFilter },
+    /* crud/ + domain/ services, in dependency order */
     BotPluginsService,
     PingPongPlugin,
     TimePlugin,
+    SettingsPlugin,
+    TaxiPlugin,
     {
       provide: BOT_PLUGINS,
-      useFactory: (...plugins: BotPlugin[]) => plugins,
-      inject: [PingPongPlugin, TimePlugin], // order == dispatch priority
+      useFactory: (p, t, s, x) => [p, t, s, x],
+      inject: [PingPongPlugin, TimePlugin, SettingsPlugin, TaxiPlugin], // order == dispatch priority
     },
   ],
 })
@@ -93,6 +103,9 @@ Notes:
   token into an array — that is why `BOT_PLUGINS` is aggregated with
   `useFactory` + explicit `inject` list. Order in `inject` is dispatch
   priority.
+- The global `HttpExceptionFilter` rides through `APP_FILTER` — the
+  only place that maps domain error kinds to HTTP statuses (see
+  `domain-errors`). Services never choose a status themselves.
 
 ## Forbidden
 
@@ -132,8 +145,10 @@ Items 1–2 are gated on Redis being introduced; items 3–4 are not.
 
 ## Adding a new feature — module checklist
 
-- [ ] Write the service in `backend/src/services/<flow>.service.ts`
-      following `service-layer-split`.
+- [ ] Write the service in `backend/src/crud/services/` (entity CRUD)
+      or `backend/src/domain/services/` (use case), a plugin handler in
+      `backend/src/domain/plugins/<name>/`, following
+      `service-layer-split` and `shared-code-placement`.
 - [ ] Register it as a **provider** in `AppModule.providers`.
 - [ ] If it exposes HTTP routes, add a controller and register it in
       `AppModule.controllers`.
@@ -165,12 +180,12 @@ providers.
 
 ## Related files
 
-| File                                             | Role                                                 |
-| ------------------------------------------------ | ---------------------------------------------------- |
-| `backend/src/app.module.ts`                      | Sole application module (controllers + providers)    |
-| `backend/src/prisma/prisma.module.ts`            | Legacy wrapper, `slated for removal`, see BACKLOG #3 |
-| `backend/src/seed/seed.module.ts`                | Legacy wrapper, `slated for removal`, see BACKLOG #3 |
-| `backend/src/interfaces/bot-plugin.interface.ts` | `BOT_PLUGINS` DI token                               |
-| `backend/src/services/bot-plugins.service.ts`    | `useFactory` aggregation + dispatcher + sweep        |
-| `BACKLOG.md`                                     | Numbered debt items with "now / do / when" + anchors |
-| `.agents/skills/service-layer-split/SKILL.md`    | Companion rule: which service a method belongs in    |
+| File                                                 | Role                                                 |
+| ---------------------------------------------------- | ---------------------------------------------------- |
+| `backend/src/app.module.ts`                          | Sole application module (controllers + providers)    |
+| `backend/src/prisma/prisma.module.ts`                | Legacy wrapper, `slated for removal`, see BACKLOG #3 |
+| `backend/src/seed/seed.module.ts`                    | Legacy wrapper, `slated for removal`, see BACKLOG #3 |
+| `backend/src/domain/plugins/bot-plugin.interface.ts` | `BOT_PLUGINS` DI token                               |
+| `backend/src/domain/plugins/bot-plugins.service.ts`  | `useFactory` aggregation + dispatcher + sweep        |
+| `BACKLOG.md`                                         | Numbered debt items with "now / do / when" + anchors |
+| `.agents/skills/service-layer-split/SKILL.md`        | Companion rule: which service a method belongs in    |

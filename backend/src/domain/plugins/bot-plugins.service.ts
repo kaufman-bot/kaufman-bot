@@ -6,6 +6,7 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import type { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import type {
   BotPluginTask,
   Message,
@@ -19,14 +20,12 @@ import {
 } from '../../generated/prisma/enums.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
-  ChatEvent,
-  ChatEventsService,
-} from '../services/chat-events.service.js';
+  buttonsErrorCode,
+  buttonsSchema,
+} from '../../schemas/buttons.schema.js';
+import type { ChatEvent } from '../interfaces/chat-event.interface.js';
+import { ChatEventsService } from '../services/chat-events.service.js';
 import { MessageChannelService } from '../services/message-channel.service.js';
-import {
-  normalizeButtons,
-  validateButtons,
-} from '../../utils/keyboard-buttons.js';
 import {
   BOT_PLUGINS,
   BotPlugin,
@@ -318,8 +317,8 @@ export class BotPluginsService
   /**
    * Validates and normalizes a plugin reply before anything is written:
    * a text part must be non-empty and buttons go through the same rules as
-   * operator messages (`validateButtons` + `normalizeButtons`). An invalid
-   * reply produces no bot message at all instead of a partial one.
+   * operator messages (`buttonsSchema`). An invalid reply produces no bot
+   * message at all instead of a partial one.
    */
   private prepareReply(reply: BotPluginReply): PreparedReply {
     const { text, buttons, editLast } =
@@ -336,11 +335,11 @@ export class BotPluginsService
     }
 
     try {
-      validateButtons(buttons);
       return {
         ok: true,
         text: content,
-        buttons: normalizeButtons(buttons),
+        buttons:
+          parseOrThrow(buttonsSchema, buttons, buttonsErrorCode) ?? undefined,
         editLast: editLast === true,
       };
     } catch (error) {

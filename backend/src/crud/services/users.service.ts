@@ -1,12 +1,12 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ForbiddenError, NotFoundError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import type { ApiKey, User } from '../../generated/prisma/client.js';
 import { Role } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { roleSchema } from '../../schemas/role.schema.js';
 import { requireBoolean } from '../crud.service.js';
 import {
   AdminUserDto,
@@ -52,7 +52,11 @@ export class UsersService {
       data.isActive = requireBoolean(dto.isActive, 'isActive');
     }
     if (dto.role !== undefined) {
-      data.role = this.toRole(dto.role);
+      data.role = parseOrThrow(
+        roleSchema,
+        dto.role,
+        ERROR_CODES.USER_ROLE_INVALID,
+      );
     }
 
     const user = await this.prisma.user.update({
@@ -71,7 +75,10 @@ export class UsersService {
   async remove(id: string, actorId?: string): Promise<void> {
     const existing = await this.findOneWithKeys(id);
     if (actorId !== undefined && existing.id === actorId) {
-      throw new ForbiddenException('You cannot delete your own account');
+      throw new ForbiddenError(
+        ERROR_CODES.USER_SELF_DELETE_FORBIDDEN,
+        ERROR_MESSAGES.USER_SELF_DELETE_FORBIDDEN,
+      );
     }
     await this.prisma.user.delete({ where: { id: existing.id } });
   }
@@ -91,7 +98,10 @@ export class UsersService {
   private async findOneWithKeys(id: string): Promise<UserWithKeys> {
     const users = await this.findWithKeys({ id });
     if (!users[0]) {
-      throw new NotFoundException('User not found');
+      throw new NotFoundError(
+        ERROR_CODES.USER_NOT_FOUND,
+        ERROR_MESSAGES.USER_NOT_FOUND,
+      );
     }
 
     return users[0];
@@ -103,16 +113,5 @@ export class UsersService {
       include: { apiKeys: { orderBy: { createdAt: 'asc' } } },
       orderBy: { createdAt: 'asc' },
     });
-  }
-
-  private toRole(value?: string): Role {
-    const role = typeof value === 'string' ? value.trim().toUpperCase() : '';
-    if (!Object.hasOwn(Role, role)) {
-      throw new BadRequestException(
-        `role must be one of: ${Object.keys(Role).join(', ')}`,
-      );
-    }
-
-    return Role[role as keyof typeof Role];
   }
 }

@@ -1,6 +1,25 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TaxiOrdersService } from './taxi-orders.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const orderFindMany = vi.fn().mockResolvedValue([]);
@@ -124,8 +143,16 @@ describe('TaxiOrdersService', () => {
         expect.objectContaining({ where: { status: { in: ['COMPLETED'] } } }),
       );
 
-      await expect(service.list('DRAFT')).rejects.toThrow(BadRequestException);
-      await expect(service.list('bogus')).rejects.toThrow(BadRequestException);
+      await expectDomainError(
+        service.list('DRAFT'),
+        ERROR_CODES.TAXI_ORDER_STATUS_INVALID,
+        ERROR_MESSAGES.TAXI_ORDER_STATUS_INVALID,
+      );
+      await expectDomainError(
+        service.list('bogus'),
+        ERROR_CODES.TAXI_ORDER_STATUS_INVALID,
+        ERROR_MESSAGES.TAXI_ORDER_STATUS_INVALID,
+      );
     });
   });
 
@@ -148,25 +175,33 @@ describe('TaxiOrdersService', () => {
     });
 
     it('rejects unknown statuses and DRAFT with 400', async () => {
-      await expect(
+      await expectDomainError(
         service.updateStatus('ord-1', { status: 'DRAFT' }),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
+        ERROR_CODES.TAXI_ORDER_STATUS_INVALID,
+        ERROR_MESSAGES.TAXI_ORDER_STATUS_INVALID,
+      );
+      await expectDomainError(
         service.updateStatus('ord-1', { status: 'WEIRD' }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.TAXI_ORDER_STATUS_INVALID,
+        ERROR_MESSAGES.TAXI_ORDER_STATUS_INVALID,
+      );
       expect(prisma.orderFindUnique).not.toHaveBeenCalled();
     });
 
     it('rejects an unknown order with 404 and a draft with 400', async () => {
       prisma.orderFindUnique.mockResolvedValue(null);
-      await expect(
+      await expectDomainError(
         service.updateStatus('ghost', { status: 'CONFIRMED' }),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.TAXI_ORDER_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_ORDER_NOT_FOUND,
+      );
 
       prisma.orderFindUnique.mockResolvedValue(orderRow({ status: 'DRAFT' }));
-      await expect(
+      await expectDomainError(
         service.updateStatus('ord-1', { status: 'CONFIRMED' }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.TAXI_WIZARD_FORBIDDEN,
+        ERROR_MESSAGES.TAXI_WIZARD_FORBIDDEN,
+      );
     });
   });
 });

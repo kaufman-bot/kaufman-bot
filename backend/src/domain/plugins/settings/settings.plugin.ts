@@ -1,18 +1,18 @@
 import { Injectable } from '@nestjs/common';
-import type { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
-import type { User } from '../../generated/prisma/client.js';
-import type { Language } from '../../generated/prisma/enums.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
+import type { KeyboardButtonDto } from '../../../crud/dto/keyboard.dto.js';
+import type { User } from '../../../generated/prisma/client.js';
+import type { Language } from '../../../generated/prisma/enums.js';
+import { PrismaService } from '../../../prisma/prisma.service.js';
 import {
   normalizeLanguage,
   SUPPORTED_LANGUAGES,
-} from '../../utils/language.js';
+} from '../../../utils/language.js';
 import {
   BotPlugin,
   BotPluginContext,
   BotPluginReply,
   BotPluginSourceKind,
-} from './bot-plugin.interface.js';
+} from '../bot-plugin.interface.js';
 
 /** Text that opens the settings screen (case and surrounding spaces ignored). */
 const TRIGGER = '/settings';
@@ -123,7 +123,7 @@ export class SettingsPlugin implements BotPlugin {
     content: string,
   ): Promise<BotPluginReply> {
     const value = content.trim().toLowerCase();
-    const language = this.parseLanguage(value);
+    const language = this.payloadLanguage(value);
 
     if (!language) {
       // A code outside the enum: nothing is written, and the refusal is a
@@ -166,7 +166,7 @@ export class SettingsPlugin implements BotPlugin {
   }
 
   /** Language code carried by a settings payload, or null when there is none. */
-  private parseLanguage(value: string): Language | null {
+  private payloadLanguage(value: string): Language | null {
     if (!value.startsWith(CALLBACK_PREFIX)) {
       return null;
     }

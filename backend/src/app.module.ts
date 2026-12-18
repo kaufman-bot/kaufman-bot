@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
 import { createObserveModule } from '@nestjs/observe';
 import { ServeStaticModule } from '@nestjs/serve-static';
 import { join } from 'path';
@@ -31,22 +32,23 @@ import { TelegramWebhookController } from './domain/controllers/telegram-webhook
 import { TimeController } from './domain/controllers/time.controller.js';
 import { BOT_PLUGINS } from './domain/plugins/bot-plugin.interface.js';
 import { BotPluginsService } from './domain/plugins/bot-plugins.service.js';
-import { PingPongPlugin } from './domain/plugins/ping-pong.plugin.js';
-import { SettingsPlugin } from './domain/plugins/settings.plugin.js';
-import { TaxiPlugin } from './domain/plugins/taxi.plugin.js';
-import { TimePlugin } from './domain/plugins/time.plugin.js';
+import { PingPongPlugin } from './domain/plugins/ping-pong/ping-pong.plugin.js';
+import { SettingsPlugin } from './domain/plugins/settings/settings.plugin.js';
+import { TaxiCarAssignmentService } from './domain/plugins/taxi/taxi-car-assignment.service.js';
+import { TaxiPlugin } from './domain/plugins/taxi/taxi.plugin.js';
+import { TimePlugin } from './domain/plugins/time/time.plugin.js';
 import { AuthService } from './domain/services/auth.service.js';
 import { ChatEventsService } from './domain/services/chat-events.service.js';
 import { ChatService } from './domain/services/chat.service.js';
 import { DevTunnelService } from './domain/services/dev-tunnel.service.js';
 import { MessageChannelService } from './domain/services/message-channel.service.js';
 import { MockBotService } from './domain/services/mock-bot.service.js';
-import { TaxiCarAssignmentService } from './domain/services/taxi-car-assignment.service.js';
 import { TaxiOrdersService } from './domain/services/taxi-orders.service.js';
 import { TaxiPricingService } from './domain/services/taxi-pricing.service.js';
 import { TelegramBindingService } from './domain/services/telegram-binding.service.js';
 import { TelegramBridgeService } from './domain/services/telegram-bridge.service.js';
 import { TelegramWebhookService } from './domain/services/telegram-webhook.service.js';
+import { HttpExceptionFilter } from './errors/http-exception.filter.js';
 import { BOT_WEBHOOK_SYNC_PORT } from './interfaces/bot-webhook-port.interface.js';
 import { PrismaModule } from './prisma/index.js';
 import { SeedModule } from './seed/seed.module.js';
@@ -102,6 +104,9 @@ const isProd = process.env.NODE_ENV === 'production';
     TaxiPricingController,
   ],
   providers: [
+    // Global filter: maps domain AppError kinds to HTTP statuses with the
+    // verbatim message texts (design D3 of the backend-style-guide change).
+    { provide: APP_FILTER, useClass: HttpExceptionFilter },
     ApiKeysService,
     AuthService,
     ButtonPresetsService,

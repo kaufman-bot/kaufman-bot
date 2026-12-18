@@ -1,6 +1,25 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { ButtonPresetsService } from './button-presets.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const create = vi.fn();
@@ -76,28 +95,42 @@ describe('ButtonPresetsService', () => {
     });
 
     it('rejects an empty buttons list (a preset must be usable as-is)', async () => {
-      await expect(
+      await expectDomainError(
         service.create('admin-1', { name: 'X', buttons: [] }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.PRESET_BUTTONS_REQUIRED,
+        ERROR_MESSAGES.PRESET_BUTTONS_REQUIRED,
+      );
       expect(prisma.create).not.toHaveBeenCalled();
     });
 
     it('rejects invalid buttons (blank callbackData)', async () => {
-      await expect(
-        service.create('admin-1', {
+      let caught: unknown;
+      try {
+        await service.create('admin-1', {
           name: 'X',
           buttons: [{ title: 'ok', callbackData: '  ' }],
-        }),
-      ).rejects.toThrow(BadRequestException);
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as { code?: string }).code).toBe(
+        ERROR_CODES.BUTTON_CALLBACK_EMPTY,
+      );
+      expect((caught as { message?: string }).message).toBe(
+        ERROR_MESSAGES.BUTTON_CALLBACK_EMPTY(0),
+      );
     });
 
     it('rejects a blank preset name', async () => {
-      await expect(
+      await expectDomainError(
         service.create('admin-1', {
           name: '   ',
           buttons: [{ title: 'a', callbackData: 'b' }],
         }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.PRESET_NAME_EMPTY,
+        ERROR_MESSAGES.PRESET_NAME_EMPTY,
+      );
     });
   });
 
@@ -153,23 +186,29 @@ describe('ButtonPresetsService', () => {
     it('throws NotFound when updateMany matches zero rows (foreign or missing preset)', async () => {
       prisma.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(
+      await expectDomainError(
         service.update('admin-2', 'preset-of-admin-1', { name: 'X' }),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.PRESET_NOT_FOUND,
+        ERROR_MESSAGES.PRESET_NOT_FOUND,
+      );
       expect(prisma.findFirst).not.toHaveBeenCalled();
     });
 
     it('rejects an empty update body', async () => {
-      await expect(service.update('admin-1', 'preset-1', {})).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.update('admin-1', 'preset-1', {}),
+        ERROR_CODES.PRESET_UPDATE_EMPTY,
+        ERROR_MESSAGES.PRESET_UPDATE_EMPTY,
       );
       expect(prisma.updateMany).not.toHaveBeenCalled();
     });
 
     it('rejects an invalid buttons list without touching the row', async () => {
-      await expect(
+      await expectDomainError(
         service.update('admin-1', 'preset-1', { buttons: [] }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.PRESET_BUTTONS_REQUIRED,
+        ERROR_MESSAGES.PRESET_BUTTONS_REQUIRED,
+      );
       expect(prisma.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -189,9 +228,11 @@ describe('ButtonPresetsService', () => {
     it('throws NotFound when deleteMany matches zero rows', async () => {
       prisma.deleteMany.mockResolvedValue({ count: 0 });
 
-      await expect(
+      await expectDomainError(
         service.remove('admin-2', 'preset-of-admin-1'),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.PRESET_NOT_FOUND,
+        ERROR_MESSAGES.PRESET_NOT_FOUND,
+      );
     });
   });
 });

@@ -1,38 +1,34 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
-import { ChatMessageDto, MessageQuoteDto } from '../dto/chat.dto.js';
 import { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
-import {
-  ConversationSummaryDto,
-  MockBotStreamEventDto,
-} from '../dto/mock-bot.dto.js';
+import { NotFoundError, ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import {
   MessageKind,
   MessageSenderRole,
 } from '../../generated/prisma/enums.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
-  normalizeButtons,
-  toButtons,
-  validateButtons,
-} from '../../utils/keyboard-buttons.js';
+  buttonsErrorCode,
+  buttonsSchema,
+} from '../../schemas/buttons.schema.js';
+import { replyContentSchema } from '../../schemas/reply-content.schema.js';
+import { storedButtonsSchema } from '../../schemas/stored-buttons.schema.js';
+import { ChatMessageDto, MessageQuoteDto } from '../dto/chat.dto.js';
 import {
-  ChatEvent,
-  ChatEventsService,
-  MessageReplySnapshot,
-} from './chat-events.service.js';
+  ConversationSummaryDto,
+  MockBotStreamEventDto,
+} from '../dto/mock-bot.dto.js';
+import type { ChatEvent } from '../interfaces/chat-event.interface.js';
+import type { MessageReplySnapshot } from '../interfaces/message-reply-snapshot.interface.js';
+import { ChatEventsService } from './chat-events.service.js';
 import {
   deriveDeliveredTo,
   MessageChannelService,
 } from './message-channel.service.js';
-
-/** Maximum length of a reply content after trimming. */
-const MAX_CONTENT_LENGTH = 4000;
 
 /** Maximum length of the last message preview in conversation summary. */
 const LAST_MESSAGE_PREVIEW_LENGTH = 100;
@@ -131,7 +127,10 @@ export class MockBotService {
     });
 
     if (!conversation) {
-      throw new NotFoundException('Conversation not found for this user');
+      throw new NotFoundError(
+        ERROR_CODES.CHAT_CONVERSATION_NOT_FOUND,
+        ERROR_MESSAGES.CHAT_CONVERSATION_NOT_FOUND,
+      );
     }
 
     // Mark all user messages as read (operator is viewing them)
@@ -154,7 +153,7 @@ export class MockBotService {
    *
    * `content` is optional (trimmed) and `buttons` is optional; the reply
    * MUST carry at least one of them, otherwise 400 is raised. Buttons go
-   * through `validateButtons` (1..12 items, per-field length limits) and
+   * through `buttonsSchema` (1..12 items, per-field length limits) and
    * are stored on the message row as an immutable `Json` snapshot so later
    * edits or deletion of the source preset never rewrite this row.
    *
@@ -177,18 +176,21 @@ export class MockBotService {
     operatorEmail?: string | null,
     replyToMessageId?: string | null,
   ): Promise<ChatMessageDto> {
-    const trimmed = typeof content === 'string' ? content.trim() : '';
-    validateButtons(buttons);
-    const normalizedButtons = normalizeButtons(buttons);
+    const normalizedButtons = parseOrThrow(
+      buttonsSchema,
+      buttons,
+      buttonsErrorCode,
+    );
+    const trimmed = parseOrThrow(
+      replyContentSchema,
+      content,
+      ERROR_CODES.MOCK_REPLY_TOO_LONG,
+    );
 
-    if (!trimmed && (!normalizedButtons || normalizedButtons.length === 0)) {
-      throw new BadRequestException(
-        'Reply must contain text or at least one button',
-      );
-    }
-    if (trimmed.length > MAX_CONTENT_LENGTH) {
-      throw new BadRequestException(
-        `Reply content exceeds maximum length of ${MAX_CONTENT_LENGTH} characters`,
+    if (!trimmed && !normalizedButtons) {
+      throw new ValidationError(
+        ERROR_CODES.MOCK_REPLY_EMPTY,
+        ERROR_MESSAGES.MOCK_REPLY_EMPTY,
       );
     }
 
@@ -218,8 +220,9 @@ export class MockBotService {
         target.conversationId !== existingConversation.id ||
         target.senderRole !== MessageSenderRole.USER
       ) {
-        throw new BadRequestException(
-          'Reply target must be an existing USER message of this conversation',
+        throw new ValidationError(
+          ERROR_CODES.MOCK_REPLY_TARGET_INVALID,
+          ERROR_MESSAGES.MOCK_REPLY_TARGET_INVALID,
         );
       }
       replyTarget = {
@@ -285,7 +288,7 @@ export class MockBotService {
       },
     });
 
-    const dtoButtons = toButtons(message.buttons);
+    const dtoButtons = storedButtonsSchema.parse(message.buttons);
     const dto = new ChatMessageDto({
       id: message.id,
       conversationId: message.conversationId,
@@ -410,7 +413,7 @@ export class MockBotService {
       conversationId: msg.conversationId,
       senderRole: msg.senderRole as 'USER' | 'BOT',
       content: msg.content,
-      buttons: toButtons(msg.buttons),
+      buttons: storedButtonsSchema.parse(msg.buttons),
       channel: msg.channel ?? null,
       botName: msg.botName ?? null,
       operatorEmail: msg.operatorEmail ?? null,

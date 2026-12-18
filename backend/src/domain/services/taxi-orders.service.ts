@@ -1,10 +1,11 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { NotFoundError, ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import { TaxiOrderStatus } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { taxiOrderStatusSchema } from '../../schemas/taxi-order.schema.js';
 import {
   TaxiOrderCarSnapshotDto,
   TaxiOrderDto,
@@ -22,14 +23,6 @@ import {
  */
 @Injectable()
 export class TaxiOrdersService {
-  /** Statuses admins may set via PATCH; DRAFT stays wizard-internal. */
-  private static readonly PATCHABLE_STATUSES: TaxiOrderStatus[] = [
-    'NEW',
-    'CONFIRMED',
-    'COMPLETED',
-    'CANCELLED',
-  ];
-
   /** Default listing: current work only (spec «Дефолтный фильтр»). */
   private static readonly DEFAULT_STATUSES: TaxiOrderStatus[] = [
     'NEW',
@@ -39,19 +32,16 @@ export class TaxiOrdersService {
   constructor(private readonly prisma: PrismaService) {}
 
   async list(status?: string): Promise<TaxiOrderListDto> {
-    let statuses = TaxiOrdersService.DEFAULT_STATUSES;
-    if (status !== undefined) {
-      if (
-        !TaxiOrdersService.PATCHABLE_STATUSES.includes(
-          status as TaxiOrderStatus,
-        )
-      ) {
-        throw new BadRequestException(
-          'status must be one of NEW, CONFIRMED, COMPLETED, CANCELLED',
-        );
-      }
-      statuses = [status as TaxiOrderStatus];
-    }
+    const statuses =
+      status === undefined
+        ? TaxiOrdersService.DEFAULT_STATUSES
+        : [
+            parseOrThrow(
+              taxiOrderStatusSchema,
+              status,
+              ERROR_CODES.TAXI_ORDER_STATUS_INVALID,
+            ),
+          ];
     const orders = await this.prisma.taxiOrder.findMany({
       where: { status: { in: statuses } },
       orderBy: [{ createdAt: 'desc' }],
@@ -64,28 +54,30 @@ export class TaxiOrdersService {
     id: string,
     dto: UpdateTaxiOrderStatusRequestDto,
   ): Promise<TaxiOrderDto> {
-    if (
-      !TaxiOrdersService.PATCHABLE_STATUSES.includes(
-        dto.status as TaxiOrderStatus,
-      )
-    ) {
-      throw new BadRequestException(
-        'status must be one of NEW, CONFIRMED, COMPLETED, CANCELLED',
-      );
-    }
+    const next = parseOrThrow(
+      taxiOrderStatusSchema,
+      dto.status,
+      ERROR_CODES.TAXI_ORDER_STATUS_INVALID,
+    );
     const existing = await this.prisma.taxiOrder.findUnique({
       where: { id },
       include: { user: true },
     });
     if (!existing) {
-      throw new NotFoundException('Order not found');
+      throw new NotFoundError(
+        ERROR_CODES.TAXI_ORDER_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_ORDER_NOT_FOUND,
+      );
     }
     if (existing.status === 'DRAFT') {
-      throw new BadRequestException('Wizard drafts cannot be managed here');
+      throw new ValidationError(
+        ERROR_CODES.TAXI_WIZARD_FORBIDDEN,
+        ERROR_MESSAGES.TAXI_WIZARD_FORBIDDEN,
+      );
     }
     const order = await this.prisma.taxiOrder.update({
       where: { id },
-      data: { status: dto.status as TaxiOrderStatus },
+      data: { status: next },
       include: { user: true },
     });
     return this.toDto(order);

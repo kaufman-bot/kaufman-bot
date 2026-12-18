@@ -1,10 +1,14 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { NotFoundError, ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import type { TaxiCar } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import {
+  taxiCarFeatureIdsErrorCode,
+  taxiCarFeatureIdsSchema,
+} from '../../schemas/taxi-car-feature-ids.schema.js';
 import {
   type CrudDelegate,
   ensureUnique,
@@ -17,11 +21,8 @@ import {
   TaxiCarListDto,
   UpdateTaxiCarRequestDto,
 } from '../dto/taxi-catalog.dto.js';
-import {
-  driverInclude,
-  ensureCarsNotBusy,
-  type TaxiDriverWithCars,
-} from './taxi-catalog.helpers.js';
+import type { TaxiDriverWithCars } from '../interfaces/taxi-driver-with-cars.interface.js';
+import { driverInclude, ensureCarsNotBusy } from './taxi-catalog.helpers.js';
 
 /**
  * Cars CRUD — nested under drivers and addressed by the (driverId, carId)
@@ -60,7 +61,8 @@ export class TaxiCarsService {
     await ensureUnique(
       this.cars,
       { plate },
-      `License plate already exists: "${plate}"`,
+      ERROR_CODES.TAXI_CAR_NAME_CONFLICT,
+      ERROR_MESSAGES.TAXI_CAR_NAME_CONFLICT(plate),
     );
     const featureIds = await this.resolveCarFeatures(dto.featureServiceIds);
     return this.cars.create({
@@ -86,7 +88,8 @@ export class TaxiCarsService {
       await ensureUnique(
         this.cars,
         { plate },
-        `License plate already exists: "${plate}"`,
+        ERROR_CODES.TAXI_CAR_NAME_CONFLICT,
+        ERROR_MESSAGES.TAXI_CAR_NAME_CONFLICT(plate),
         carId,
       );
       dto = { ...dto, plate };
@@ -127,7 +130,10 @@ export class TaxiCarsService {
       features: true,
     });
     if (car.driverId !== driverId) {
-      throw new NotFoundException('Car not found');
+      throw new NotFoundError(
+        ERROR_CODES.TAXI_CAR_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_CAR_NOT_FOUND,
+      );
     }
     return car;
   }
@@ -143,27 +149,25 @@ export class TaxiCarsService {
     if (featureServiceIds === undefined) {
       return undefined;
     }
-    if (!Array.isArray(featureServiceIds)) {
-      throw new BadRequestException(
-        'featureServiceIds must be an array of service ids',
-      );
-    }
-    const ids = [...new Set(featureServiceIds)];
-    if (ids.some((id) => typeof id !== 'string' || id.length === 0)) {
-      throw new BadRequestException(
-        'featureServiceIds must be an array of non-empty service ids',
-      );
-    }
+    const ids = parseOrThrow(
+      taxiCarFeatureIdsSchema,
+      featureServiceIds,
+      taxiCarFeatureIdsErrorCode,
+    );
     const services = await this.prisma.taxiExtraService.findMany({
       where: { id: { in: ids } },
     });
     if (services.length !== ids.length) {
-      throw new NotFoundException('Car-feature service not found');
+      throw new NotFoundError(
+        ERROR_CODES.TAXI_CAR_FEATURE_SERVICE_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_CAR_FEATURE_SERVICE_NOT_FOUND,
+      );
     }
     const notFeature = services.find((s) => !s.isCarFeature);
     if (notFeature) {
-      throw new BadRequestException(
-        `Service "${notFeature.name}" is not a car feature`,
+      throw new ValidationError(
+        ERROR_CODES.TAXI_CAR_SERVICE_NOT_FEATURE,
+        ERROR_MESSAGES.TAXI_CAR_SERVICE_NOT_FEATURE(notFeature.name),
       );
     }
     return ids;

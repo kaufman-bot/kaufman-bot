@@ -1,11 +1,13 @@
-import {
-  BadRequestException,
-  ForbiddenException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { MASK_LENGTH } from '../../constants/api-key.constants.js';
+import { ForbiddenError, NotFoundError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import type { ApiKey, User } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { apiKeyExpiresAtSchema } from '../../schemas/api-key-expires-at.schema.js';
+import { apiKeyNameSchema } from '../../schemas/api-key-name.schema.js';
 import { generateApiKey } from '../../utils/generateApiKey.js';
 import { requireBoolean } from '../crud.service.js';
 import {
@@ -15,13 +17,6 @@ import {
   CreateApiKeyRequestDto,
   UpdateApiKeyRequestDto,
 } from '../dto/api-key.dto.js';
-
-/** Number of leading characters of a key that stay visible. */
-const MASK_LENGTH = 8;
-
-/** Accepted shape of every time value of this API: an ISO-8601 string. */
-const ISO_8601 =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})?$/;
 
 /** Reason why a key lookup failed (null = some check failed). */
 export type KeyRejectionReason =
@@ -81,10 +76,18 @@ export class ApiKeysService {
     const created = await this.prisma.apiKey.create({
       data: {
         key: generateApiKey(),
-        name: this.normalizeName(dto.name),
+        name: parseOrThrow(
+          apiKeyNameSchema,
+          dto.name,
+          ERROR_CODES.API_KEY_NAME_REQUIRED,
+        ),
         userId,
         isActive: dto.isActive ?? true,
-        expiresAt: this.parseExpiresAt(dto.expiresAt),
+        expiresAt: parseOrThrow(
+          apiKeyExpiresAtSchema,
+          dto.expiresAt,
+          ERROR_CODES.API_KEY_EXPIRES_AT_INVALID,
+        ),
       },
     });
 
@@ -112,13 +115,21 @@ export class ApiKeysService {
       {};
 
     if (dto.name !== undefined) {
-      data.name = this.normalizeName(dto.name);
+      data.name = parseOrThrow(
+        apiKeyNameSchema,
+        dto.name,
+        ERROR_CODES.API_KEY_NAME_REQUIRED,
+      );
     }
     if (dto.isActive !== undefined) {
       data.isActive = requireBoolean(dto.isActive, 'isActive');
     }
     if (dto.expiresAt !== undefined) {
-      data.expiresAt = this.parseExpiresAt(dto.expiresAt);
+      data.expiresAt = parseOrThrow(
+        apiKeyExpiresAtSchema,
+        dto.expiresAt,
+        ERROR_CODES.API_KEY_EXPIRES_AT_INVALID,
+      );
     }
 
     const updated = await this.prisma.apiKey.update({
@@ -164,42 +175,18 @@ export class ApiKeysService {
     const key = await this.prisma.apiKey.findUnique({ where: { id: keyId } });
 
     if (!key) {
-      throw new NotFoundException('API key not found');
+      throw new NotFoundError(
+        ERROR_CODES.API_KEY_NOT_FOUND,
+        ERROR_MESSAGES.API_KEY_NOT_FOUND,
+      );
     }
     if (key.userId !== userId) {
-      throw new ForbiddenException('API key belongs to another user');
+      throw new ForbiddenError(
+        ERROR_CODES.API_KEY_NOT_OWNED,
+        ERROR_MESSAGES.API_KEY_NOT_OWNED,
+      );
     }
 
     return key;
-  }
-
-  private normalizeName(name?: string): string {
-    const value = typeof name === 'string' ? name.trim() : '';
-    if (!value) {
-      throw new BadRequestException('Key name is required');
-    }
-
-    return value;
-  }
-
-  /** Empty/absent expiry means "never expires"; anything unparseable is a 400. */
-  private parseExpiresAt(value?: string | null): Date | null {
-    if (value === undefined || value === null || value === '') {
-      return null;
-    }
-    if (!ISO_8601.test(value)) {
-      throw new BadRequestException(
-        'expiresAt must be an ISO-8601 date-time string',
-      );
-    }
-
-    const parsed = new Date(value);
-    if (Number.isNaN(parsed.getTime())) {
-      throw new BadRequestException(
-        'expiresAt must be an ISO-8601 date-time string',
-      );
-    }
-
-    return parsed;
   }
 }

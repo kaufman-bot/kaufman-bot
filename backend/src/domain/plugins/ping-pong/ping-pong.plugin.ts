@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { BotPlugin, BotPluginContext } from './bot-plugin.interface.js';
+import { BotPlugin, BotPluginContext } from '../bot-plugin.interface.js';
 
 /** Echo plugin: replies "pong" to a "ping" message. */
 @Injectable()

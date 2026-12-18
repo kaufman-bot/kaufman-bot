@@ -1,23 +1,23 @@
+import { Injectable } from '@nestjs/common';
+import { NotFoundError, ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
 import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+  buttonsErrorCode,
+  buttonsSchema,
+} from '../../schemas/buttons.schema.js';
+import {
+  presetNameErrorCode,
+  presetNameSchema,
+} from '../../schemas/preset-name.schema.js';
+import { storedButtonsSchema } from '../../schemas/stored-buttons.schema.js';
 import {
   ButtonPresetDto,
   CreateButtonPresetRequestDto,
   UpdateButtonPresetRequestDto,
 } from '../dto/button-presets.dto.js';
-import { KeyboardButtonDto } from '../dto/keyboard.dto.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
-import {
-  normalizeButtons,
-  toButtons,
-  validateButtons,
-} from '../../utils/keyboard-buttons.js';
-
-/** Maximum length of a preset name shown in the console list. */
-const MAX_PRESET_NAME_LENGTH = 128;
 
 /** Row shape returned by Prisma for the `button_presets` table. */
 type ButtonPresetRow = {
@@ -56,20 +56,20 @@ export class ButtonPresetsService {
     ownerId: string,
     dto: CreateButtonPresetRequestDto,
   ): Promise<ButtonPresetDto> {
-    const name = this.normalizeName(dto.name);
-    validateButtons(dto.buttons);
-    const normalized = normalizeButtons(dto.buttons);
-    if (!normalized || normalized.length === 0) {
-      throw new BadRequestException('Preset requires at least one button');
+    const name = parseOrThrow(presetNameSchema, dto.name, presetNameErrorCode);
+    const buttons = parseOrThrow(buttonsSchema, dto.buttons, buttonsErrorCode);
+    if (!buttons) {
+      throw new ValidationError(
+        ERROR_CODES.PRESET_BUTTONS_REQUIRED,
+        ERROR_MESSAGES.PRESET_BUTTONS_REQUIRED,
+      );
     }
 
     const row = await this.prisma.buttonPreset.create({
       data: {
         name,
         ownerId,
-        buttons: normalized as unknown as KeyboardButtonDto[] extends never
-          ? never
-          : object,
+        buttons: buttons as unknown as object,
       },
     });
 
@@ -101,20 +101,27 @@ export class ButtonPresetsService {
     const data: { name?: string; buttons?: object } = {};
 
     if (dto.name !== undefined) {
-      data.name = this.normalizeName(dto.name);
+      data.name = parseOrThrow(presetNameSchema, dto.name, presetNameErrorCode);
     }
     if (dto.buttons !== undefined) {
-      validateButtons(dto.buttons);
-      const normalized = normalizeButtons(dto.buttons);
-      if (!normalized || normalized.length === 0) {
-        throw new BadRequestException('Preset requires at least one button');
+      const buttons = parseOrThrow(
+        buttonsSchema,
+        dto.buttons,
+        buttonsErrorCode,
+      );
+      if (!buttons) {
+        throw new ValidationError(
+          ERROR_CODES.PRESET_BUTTONS_REQUIRED,
+          ERROR_MESSAGES.PRESET_BUTTONS_REQUIRED,
+        );
       }
-      data.buttons = normalized as unknown as object;
+      data.buttons = buttons as unknown as object;
     }
 
     if (Object.keys(data).length === 0) {
-      throw new BadRequestException(
-        'Update requires name and/or buttons to be provided',
+      throw new ValidationError(
+        ERROR_CODES.PRESET_UPDATE_EMPTY,
+        ERROR_MESSAGES.PRESET_UPDATE_EMPTY,
       );
     }
 
@@ -123,7 +130,10 @@ export class ButtonPresetsService {
       data,
     });
     if (updated.count === 0) {
-      throw new NotFoundException('Preset not found');
+      throw new NotFoundError(
+        ERROR_CODES.PRESET_NOT_FOUND,
+        ERROR_MESSAGES.PRESET_NOT_FOUND,
+      );
     }
 
     const row = await this.prisma.buttonPreset.findFirst({
@@ -132,7 +142,10 @@ export class ButtonPresetsService {
     if (!row) {
       // Defensive: updateMany just matched one row, so this should not
       // happen unless the row is deleted concurrently. Keep the same 404.
-      throw new NotFoundException('Preset not found');
+      throw new NotFoundError(
+        ERROR_CODES.PRESET_NOT_FOUND,
+        ERROR_MESSAGES.PRESET_NOT_FOUND,
+      );
     }
     return this.toDto(row);
   }
@@ -148,25 +161,15 @@ export class ButtonPresetsService {
       where: { id, ownerId },
     });
     if (deleted.count === 0) {
-      throw new NotFoundException('Preset not found');
-    }
-  }
-
-  private normalizeName(raw: string | undefined): string {
-    const trimmed = typeof raw === 'string' ? raw.trim() : '';
-    if (!trimmed) {
-      throw new BadRequestException('Preset name cannot be empty');
-    }
-    if (trimmed.length > MAX_PRESET_NAME_LENGTH) {
-      throw new BadRequestException(
-        `Preset name exceeds ${MAX_PRESET_NAME_LENGTH} characters`,
+      throw new NotFoundError(
+        ERROR_CODES.PRESET_NOT_FOUND,
+        ERROR_MESSAGES.PRESET_NOT_FOUND,
       );
     }
-    return trimmed;
   }
 
   private toDto(row: ButtonPresetRow): ButtonPresetDto {
-    const buttons = toButtons(row.buttons) ?? [];
+    const buttons = storedButtonsSchema.parse(row.buttons) ?? [];
     return new ButtonPresetDto({
       id: row.id,
       name: row.name,

@@ -1,6 +1,25 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TelegramBotsService } from './telegram-bots.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const create = vi.fn();
@@ -80,15 +99,19 @@ describe('TelegramBotsService', () => {
     });
 
     it('rejects an empty name', async () => {
-      await expect(
+      await expectDomainError(
         service.create('admin-1', { name: '   ', botToken: 'valid-token' }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.TELEGRAM_BOT_NAME_EMPTY,
+        ERROR_MESSAGES.TELEGRAM_BOT_NAME_EMPTY,
+      );
     });
 
     it('rejects an empty token', async () => {
-      await expect(
+      await expectDomainError(
         service.create('admin-1', { name: 'ok', botToken: '' }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.TELEGRAM_BOT_TOKEN_EMPTY,
+        ERROR_MESSAGES.TELEGRAM_BOT_TOKEN_EMPTY,
+      );
     });
   });
 
@@ -128,8 +151,10 @@ describe('TelegramBotsService', () => {
     it('throws NotFound for missing or foreign bot', async () => {
       prisma.findFirst.mockResolvedValue(null);
 
-      await expect(service.get('admin-2', 'bot-1')).rejects.toThrow(
-        NotFoundException,
+      await expectDomainError(
+        service.get('admin-2', 'bot-1'),
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
       );
     });
   });
@@ -153,14 +178,18 @@ describe('TelegramBotsService', () => {
     it('throws NotFound when updateMany matches zero rows', async () => {
       prisma.updateMany.mockResolvedValue({ count: 0 });
 
-      await expect(
+      await expectDomainError(
         service.update('admin-2', 'bot-1', { name: 'X' }),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+      );
     });
 
     it('rejects an empty body (no fields)', async () => {
-      await expect(service.update('admin-1', 'bot-1', {})).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.update('admin-1', 'bot-1', {}),
+        ERROR_CODES.TELEGRAM_BOT_UPDATE_EMPTY,
+        ERROR_MESSAGES.TELEGRAM_BOT_UPDATE_EMPTY,
       );
     });
 
@@ -200,8 +229,10 @@ describe('TelegramBotsService', () => {
     it('throws NotFound for missing or foreign bot', async () => {
       prisma.findFirst.mockResolvedValue(null);
 
-      await expect(service.remove('admin-2', 'bot-1')).rejects.toThrow(
-        NotFoundException,
+      await expectDomainError(
+        service.remove('admin-2', 'bot-1'),
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
       );
     });
   });

@@ -95,7 +95,7 @@ export class AppModule {}
 
 Код бэкенда разложен на две зоны (design D1) поверх общей инфраструктуры в
 корне `src/` (`guards/`, `prisma/`, `constants/`, `utils/`, `interfaces/`,
-`seed/`, `app.module.ts`, `main.ts`):
+`schemas/`, `errors/`, `seed/`, `app.module.ts`, `main.ts`):
 
 - **`src/crud/`** — типовой entity-CRUD: `controllers/` (admin-users,
   api-keys, button-presets, taxi-catalog, taxi-price-matrix, telegram-bots),
@@ -103,7 +103,8 @@ export class AppModule {}
   `error.dto.ts` (ApiErrorDto) и `keyboard.dto.ts`.
 - **`src/domain/`** — логика и use-cases: `controllers/` (auth, chat, health,
   mock-bot, taxi-orders, taxi-pricing, telegram-launch, telegram-webhook,
-  time, admin-user-target), `services/`, `dto/`, `plugins/`.
+  time, admin-user-target), `services/`, `dto/`, `interfaces/`, `plugins/`
+  (папка на плагин; диспетчер `bot-plugins.service.ts` и контракт — в корне).
 
 Правило зависимостей: **crud → domain запрещено, domain → crud разрешён**.
 Связки, конфликтовавшие с правилом, сняты так:
@@ -405,8 +406,9 @@ PROCESSING)` — cluster-safe захват; `count === 0` → задача уж�
    - ошибка плагина → `Logger.error` + `completeTask(messageId)` **без reply**
      (изоляция — падающий плагин не влияет на пользователя и не ретраится);
    - успех → ответ проходит `prepareReply` (текст после trim обязан непустым,
-     кнопки — те же `validateButtons`/`normalizeButtons`, что и клавиатуры
-     оператора); невалидный ответ = `Logger.error` + закрытая задача **без
+     кнопки — тот же `buttonsSchema`, что и клавиатуры оператора
+     (`parseOrThrow(buttonsSchema, ...)`)); невалидный ответ = `Logger.error` +
+     закрытая задача **без
      сообщения**, частичных ответов не бывает;
    - валидный → `$transaction` + `botPluginTask.updateMany(PROCESSING → DONE)`;
      тело транзакции зависит от `editLast`: без него — `message.create(
@@ -457,7 +459,8 @@ this.prisma.$transaction(async (tx) => {
 
 Добавление нового плагина:
 
-1. Класс `backend/src/plugins/<name>.plugin.ts` + юнит-тест рядом.
+1. Папка `backend/src/domain/plugins/<name>/` — класс `BotPlugin` + юнит-тест
+   рядом (сервис, нужный только этому плагину, живёт там же).
 2. Провайдер в `AppModule.providers`.
 3. Элемент `inject`-списка в `BOT_PLUGINS`-`useFactory` (позиция = приоритет).
 4. `handlesCallbacks = true` — только если плагин правда реагирует на нажатия
@@ -465,7 +468,7 @@ this.prisma.$transaction(async (tx) => {
 5. `ChatService` и `BotPluginsService` **не трогаем**.
 
 `SettingsPlugin`
-([`backend/src/domain/plugins/settings.plugin.ts`](../backend/src/domain/plugins/settings.plugin.ts))
+([`backend/src/domain/plugins/settings/settings.plugin.ts`](../backend/src/domain/plugins/settings/settings.plugin.ts))
 — первый плагин с `handlesCallbacks = true`: `/settings` рендерит экран
 настроек с кнопками поддерживаемых языков (текущий помечен `✓ `), а нажатие
 `settings:language:<en|ru>` сохраняет язык и подтверждает смену уже на новом
@@ -480,7 +483,7 @@ recovery-sweep), поэтому HTTP-отклик нажатия остаётс�
 остальных строк отложен, см. [`../BACKLOG.md`](../BACKLOG.md).
 
 `TaxiPlugin`
-([`backend/src/domain/plugins/taxi.plugin.ts`](../backend/src/domain/plugins/taxi.plugin.ts))
+([`backend/src/domain/plugins/taxi/taxi.plugin.ts`](../backend/src/domain/plugins/taxi/taxi.plugin.ts))
 — второй плагин с `handlesCallbacks = true` и первый плагин-визард: `/taxi`
 стартует (или продолжает) конечный автомат поверх `DRAFT`-строки
 `TaxiOrder` (design D4 — строковый `draftStep` это курсор

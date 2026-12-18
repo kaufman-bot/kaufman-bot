@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { User } from '../../generated/prisma/client.js';
-import type { Language } from '../../generated/prisma/enums.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
+import type { User } from '../../../generated/prisma/client.js';
+import type { Language } from '../../../generated/prisma/enums.js';
+import { PrismaService } from '../../../prisma/prisma.service.js';
 import {
   BotPluginContext,
   BotPluginSourceKind,
-} from './bot-plugin.interface.js';
+} from '../bot-plugin.interface.js';
 import { SettingsPlugin } from './settings.plugin.js';
 
 const makeUser = (language: Language = 'en') =>

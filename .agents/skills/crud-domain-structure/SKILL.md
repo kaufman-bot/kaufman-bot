@@ -21,19 +21,21 @@ Two consequences:
 
 ## Backend zone layout
 
-| Path                                                                                         | Contains                                                                                                                       |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `src/crud/controllers/`                                                                      | Entity CRUD controllers (admin-users, api-keys, button-presets, taxi-catalog, taxi-price-matrix, telegram-bots)                |
-| `src/crud/services/`                                                                         | Entity CRUD services + the stack consumers                                                                                     |
-| `src/crud/dto/`                                                                              | CRUD DTOs; DTOs shared by both zones (`error.dto`, `keyboard.dto`) also live here                                              |
-| `src/crud/crud.service.ts`                                                                   | Abstract `CrudService` + shared helpers + `CrudDelegate`                                                                       |
-| `src/crud/crud.controller.ts`                                                                | Abstract `CrudController` (undecorated handler bodies)                                                                         |
-| `src/crud/admin-crud-api.ts`                                                                 | `AdminCrudApi` decorator factory (guards + ApiHeader + 401/403)                                                                |
-| `src/domain/controllers/`                                                                    | Use-case endpoints (auth, chat, mock-bot, taxi-orders, taxi-pricing, telegram-launch/webhook, health, time, admin-user-target) |
-| `src/domain/services/`                                                                       | Business services (chat, plugins dispatch, taxi orders/pricing/assignment, telegram bridge/binding/webhook)                    |
-| `src/domain/dto/`                                                                            | Domain-only DTOs                                                                                                               |
-| `src/domain/plugins/`                                                                        | Bot plugins                                                                                                                    |
-| `src/constants/`, `src/guards/`, `src/prisma/`, `src/utils/`, `src/interfaces/`, `src/seed/` | Infrastructure (importable from both zones)                                                                                    |
+| Path                                                                                         | Contains                                                                                                                                                                                                                                            |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/crud/controllers/`                                                                      | Entity CRUD controllers (admin-users, api-keys, button-presets, taxi-catalog, taxi-price-matrix, telegram-bots)                                                                                                                                     |
+| `src/crud/services/`                                                                         | Entity CRUD services + the stack consumers                                                                                                                                                                                                          |
+| `src/crud/dto/`                                                                              | CRUD DTOs; DTOs shared by both zones (`error.dto`, `keyboard.dto`) also live here                                                                                                                                                                   |
+| `src/crud/crud.service.ts`                                                                   | Abstract `CrudService` + shared helpers + `CrudDelegate`                                                                                                                                                                                            |
+| `src/crud/crud.controller.ts`                                                                | Abstract `CrudController` (undecorated handler bodies)                                                                                                                                                                                              |
+| `src/crud/admin-crud-api.ts`                                                                 | `AdminCrudApi` decorator factory (guards + ApiHeader + 401/403)                                                                                                                                                                                     |
+| `src/domain/controllers/`                                                                    | Use-case endpoints (auth, chat, mock-bot, taxi-orders, taxi-pricing, telegram-launch/webhook, health, time, admin-user-target)                                                                                                                      |
+| `src/domain/services/`                                                                       | Business services (chat, taxi orders/pricing, telegram bridge/binding/webhook)                                                                                                                                                                      |
+| `src/domain/interfaces/`                                                                     | Shared domain-only types, one file per type (chat-event, message-source, message-reply-snapshot)                                                                                                                                                    |
+| `src/domain/dto/`                                                                            | Domain-only DTOs                                                                                                                                                                                                                                    |
+| `src/domain/plugins/`                                                                        | Bot plugins — one folder per plugin (`ping-pong/`, `time/`, `settings/`, `taxi/`); the dispatcher `bot-plugins.service.ts` and `bot-plugin.interface.ts` stay in the root; a plugin-only service (`taxi-car-assignment`) lives in the plugin folder |
+| `src/schemas/`                                                                               | Zod schemas (validation + DTO mappers), one schema per file — parsed at the entry point of a public service method                                                                                                                                  |
+| `src/constants/`, `src/guards/`, `src/prisma/`, `src/utils/`, `src/interfaces/`, `src/seed/` | Infrastructure (importable from both zones)                                                                                                                                                                                                         |
 
 ## When the stack applies
 
@@ -133,6 +135,9 @@ services (cars, price matrix) legitimately do not appear.
 | `backend/src/constants/taxi.constants.ts`           | Shared statuses kept out of domain (D2)               |
 | `.agents/skills/controller-dto-swagger/SKILL.md`    | Companion rule: explicit DTO/Swagger decorations      |
 | `.agents/skills/backend-module-topology/SKILL.md`   | Companion rule: one AppModule, providers registration |
+| `.agents/skills/zod-validation/SKILL.md`            | Companion rule: schema entry points in services       |
+| `.agents/skills/domain-errors/SKILL.md`             | Companion rule: domain errors replace HTTP exceptions |
+| `.agents/skills/shared-code-placement/SKILL.md`     | Companion rule: constants, interfaces, plugin folders |
 
 ## Frontend zone layout
 

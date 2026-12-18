@@ -1,13 +1,28 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TaxiCarsService } from './taxi-cars.service.js';
 import { TaxiCitiesService } from './taxi-cities.service.js';
 import { TaxiDriversService } from './taxi-drivers.service.js';
 import { TaxiExtraServicesService } from './taxi-extra-services.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const cityFindUnique = vi.fn();
@@ -143,21 +158,29 @@ describe('Taxi dictionaries (cities, services)', () => {
     it('rejects a duplicate name with 409', async () => {
       prisma.cityFindUnique.mockResolvedValue({ id: 'city-0', name: 'Клин' });
 
-      await expect(
+      await expectDomainError(
         cities.create({ name: 'Клин', distanceKm: 84 }),
-      ).rejects.toThrow(ConflictException);
+        ERROR_CODES.TAXI_CITY_NAME_CONFLICT,
+        ERROR_MESSAGES.TAXI_CITY_NAME_CONFLICT('Клин'),
+      );
       expect(prisma.cityCreate).not.toHaveBeenCalled();
     });
 
     it('rejects a negative or non-integer distanceKm with 400', async () => {
-      await expect(
+      await expectDomainError(
         cities.create({ name: 'Клин', distanceKm: -5 }),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
+        ERROR_CODES.VALIDATION_NON_NEGATIVE_INT,
+        ERROR_MESSAGES.VALIDATION_NON_NEGATIVE_INT('distanceKm'),
+      );
+      await expectDomainError(
         cities.create({ name: 'Клин', distanceKm: 1.5 }),
-      ).rejects.toThrow(BadRequestException);
-      await expect(cities.create({ name: '', distanceKm: 1 })).rejects.toThrow(
-        BadRequestException,
+        ERROR_CODES.VALIDATION_NON_NEGATIVE_INT,
+        ERROR_MESSAGES.VALIDATION_NON_NEGATIVE_INT('distanceKm'),
+      );
+      await expectDomainError(
+        cities.create({ name: '', distanceKm: 1 }),
+        ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+        ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('name'),
       );
     });
   });
@@ -165,8 +188,10 @@ describe('Taxi dictionaries (cities, services)', () => {
   describe('updateCity', () => {
     it('throws 404 for an unknown city', async () => {
       prisma.cityFindUnique.mockResolvedValue(null);
-      await expect(cities.update('nope', { distanceKm: 10 })).rejects.toThrow(
-        NotFoundException,
+      await expectDomainError(
+        cities.update('nope', { distanceKm: 10 }),
+        ERROR_CODES.COMMON_NOT_FOUND,
+        ERROR_MESSAGES.COMMON_NOT_FOUND('City'),
       );
     });
 
@@ -176,8 +201,10 @@ describe('Taxi dictionaries (cities, services)', () => {
       prisma.cityFindUnique
         .mockResolvedValueOnce({ id: 'city-2', name: 'B' })
         .mockResolvedValueOnce({ id: 'city-2', name: 'B' });
-      await expect(cities.update('city-1', { name: 'B' })).rejects.toThrow(
-        ConflictException,
+      await expectDomainError(
+        cities.update('city-1', { name: 'B' }),
+        ERROR_CODES.TAXI_CITY_NAME_CONFLICT,
+        ERROR_MESSAGES.TAXI_CITY_NAME_CONFLICT('B'),
       );
     });
   });
@@ -207,8 +234,10 @@ describe('Taxi dictionaries (cities, services)', () => {
       prisma.cityFindUnique.mockResolvedValue({ id: 'city-1', name: 'Тверь' });
       prisma.orderCount.mockResolvedValue(2);
 
-      await expect(cities.remove('city-1')).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        cities.remove('city-1'),
+        ERROR_CODES.TAXI_CITY_REFERENCED,
+        ERROR_MESSAGES.TAXI_CITY_REFERENCED,
       );
       expect(prisma.cityDelete).not.toHaveBeenCalled();
       expect(prisma.orderDeleteMany).not.toHaveBeenCalled();
@@ -216,7 +245,11 @@ describe('Taxi dictionaries (cities, services)', () => {
 
     it('throws 404 for an unknown city', async () => {
       prisma.cityFindUnique.mockResolvedValue(null);
-      await expect(cities.remove('nope')).rejects.toThrow(NotFoundException);
+      await expectDomainError(
+        cities.remove('nope'),
+        ERROR_CODES.COMMON_NOT_FOUND,
+        ERROR_MESSAGES.COMMON_NOT_FOUND('City'),
+      );
     });
   });
 
@@ -244,14 +277,18 @@ describe('Taxi dictionaries (cities, services)', () => {
     });
 
     it('rejects a negative surcharge and a duplicate name', async () => {
-      await expect(
+      await expectDomainError(
         extraServices.create({ name: 'X', surcharge: -1 }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.VALIDATION_NON_NEGATIVE_INT,
+        ERROR_MESSAGES.VALIDATION_NON_NEGATIVE_INT('surcharge'),
+      );
 
       prisma.serviceFindUnique.mockResolvedValue({ id: 'svc-0', name: 'X' });
-      await expect(
+      await expectDomainError(
         extraServices.create({ name: 'X', surcharge: 0 }),
-      ).rejects.toThrow(ConflictException);
+        ERROR_CODES.TAXI_SERVICE_NAME_CONFLICT,
+        ERROR_MESSAGES.TAXI_SERVICE_NAME_CONFLICT('X'),
+      );
     });
   });
 
@@ -300,12 +337,16 @@ describe('Taxi drivers and cars', () => {
     });
 
     it('rejects empty fullName or phone with 400', async () => {
-      await expect(
+      await expectDomainError(
         drivers.create({ fullName: '', phone: '+7 900' }),
-      ).rejects.toThrow(BadRequestException);
-      await expect(
+        ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+        ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('fullName'),
+      );
+      await expectDomainError(
         drivers.create({ fullName: 'Иван', phone: '  ' }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+        ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('phone'),
+      );
     });
   });
 
@@ -341,13 +382,15 @@ describe('Taxi drivers and cars', () => {
     it('rejects seats <= 0 or non-integer with 400', async () => {
       prisma.driverFindUnique.mockResolvedValue({ id: driverId, cars: [] });
       for (const seats of [0, -2, 3.5]) {
-        await expect(
+        await expectDomainError(
           cars.create(driverId, {
             model: 'Camry',
             plate: 'А123ВС77',
             seats,
           }),
-        ).rejects.toThrow(BadRequestException);
+          ERROR_CODES.VALIDATION_POSITIVE_INT,
+          ERROR_MESSAGES.VALIDATION_POSITIVE_INT('seats'),
+        );
       }
       expect(prisma.carCreate).not.toHaveBeenCalled();
     });
@@ -359,13 +402,15 @@ describe('Taxi drivers and cars', () => {
         plate: 'А123ВС77',
       });
 
-      await expect(
+      await expectDomainError(
         cars.create(driverId, {
           model: 'Camry',
           plate: 'А123ВС77',
           seats: 4,
         }),
-      ).rejects.toThrow(ConflictException);
+        ERROR_CODES.TAXI_CAR_NAME_CONFLICT,
+        ERROR_MESSAGES.TAXI_CAR_NAME_CONFLICT('А123ВС77'),
+      );
     });
 
     it('rejects a non-car-feature service with 400', async () => {
@@ -374,14 +419,16 @@ describe('Taxi drivers and cars', () => {
         { id: 'svc-x', name: 'Вода', isCarFeature: false },
       ]);
 
-      await expect(
+      await expectDomainError(
         cars.create(driverId, {
           model: 'Camry',
           plate: 'X001',
           seats: 2,
           featureServiceIds: ['svc-x'],
         }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.TAXI_CAR_SERVICE_NOT_FEATURE,
+        ERROR_MESSAGES.TAXI_CAR_SERVICE_NOT_FEATURE('Вода'),
+      );
       expect(prisma.carCreate).not.toHaveBeenCalled();
     });
 
@@ -389,21 +436,25 @@ describe('Taxi drivers and cars', () => {
       prisma.driverFindUnique.mockResolvedValue({ id: driverId, cars: [] });
       prisma.serviceFindMany.mockResolvedValue([]);
 
-      await expect(
+      await expectDomainError(
         cars.create(driverId, {
           model: 'Camry',
           plate: 'X001',
           seats: 2,
           featureServiceIds: ['ghost'],
         }),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.TAXI_CAR_FEATURE_SERVICE_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_CAR_FEATURE_SERVICE_NOT_FOUND,
+      );
     });
 
     it('rejects an unknown driver with 404', async () => {
       prisma.driverFindUnique.mockResolvedValue(null);
-      await expect(
+      await expectDomainError(
         cars.create('ghost', { model: 'Camry', plate: 'X001', seats: 2 }),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.COMMON_NOT_FOUND,
+        ERROR_MESSAGES.COMMON_NOT_FOUND('Driver'),
+      );
     });
   });
 
@@ -417,8 +468,10 @@ describe('Taxi drivers and cars', () => {
       });
       prisma.orderCount.mockResolvedValue(1);
 
-      await expect(cars.remove('drv-1', 'car-1')).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        cars.remove('drv-1', 'car-1'),
+        ERROR_CODES.TAXI_CAR_BUSY,
+        ERROR_MESSAGES.TAXI_CAR_BUSY,
       );
       expect(prisma.carDelete).not.toHaveBeenCalled();
       expect(prisma.orderCount).toHaveBeenCalledWith(
@@ -451,8 +504,10 @@ describe('Taxi drivers and cars', () => {
       });
       prisma.orderCount.mockResolvedValue(1);
 
-      await expect(drivers.remove('drv-1')).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        drivers.remove('drv-1'),
+        ERROR_CODES.TAXI_CAR_BUSY,
+        ERROR_MESSAGES.TAXI_CAR_BUSY,
       );
       expect(prisma.driverDelete).not.toHaveBeenCalled();
       expect(prisma.orderCount).toHaveBeenCalledWith(
@@ -485,8 +540,10 @@ describe('Taxi drivers and cars', () => {
         features: [],
       });
 
-      await expect(cars.remove('drv-1', 'car-9')).rejects.toThrow(
-        NotFoundException,
+      await expectDomainError(
+        cars.remove('drv-1', 'car-9'),
+        ERROR_CODES.TAXI_CAR_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_CAR_NOT_FOUND,
       );
     });
   });
