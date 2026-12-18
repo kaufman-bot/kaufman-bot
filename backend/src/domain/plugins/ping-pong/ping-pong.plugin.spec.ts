@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { User } from '../../generated/prisma/client.js';
+import type { User } from '../../../generated/prisma/client.js';
 import { PingPongPlugin } from './ping-pong.plugin.js';
 
 describe('PingPongPlugin', () => {

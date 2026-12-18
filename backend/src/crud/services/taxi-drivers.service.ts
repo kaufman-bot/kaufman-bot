@@ -10,11 +10,8 @@ import {
   TaxiDriverListDto,
   UpdateTaxiDriverRequestDto,
 } from '../dto/taxi-catalog.dto.js';
-import {
-  driverInclude,
-  ensureCarsNotBusy,
-  type TaxiDriverWithCars,
-} from './taxi-catalog.helpers.js';
+import type { TaxiDriverWithCars } from '../interfaces/taxi-driver-with-cars.interface.js';
+import { driverInclude, ensureCarsNotBusy } from './taxi-catalog.helpers.js';
 
 /**
  * Drivers CRUD on the generic stack. The row include keeps cars on every

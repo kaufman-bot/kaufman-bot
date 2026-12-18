@@ -1,11 +1,10 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { randomBytes } from 'crypto';
-import { TelegramLaunchDto } from '../dto/telegram-launch.dto.js';
+import { NotFoundError, ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import { TelegramLaunchDto } from '../dto/telegram-launch.dto.js';
 
 /** Token expiry window (minutes). */
 const TOKEN_TTL_MINUTES = 30;
@@ -46,7 +45,10 @@ export class TelegramBindingService {
         select: { id: true },
       });
       if (!bot) {
-        throw new NotFoundException('Telegram bot not found');
+        throw new NotFoundError(
+          ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+          ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+        );
       }
     }
 
@@ -57,7 +59,10 @@ export class TelegramBindingService {
       },
     });
     if (updated.count === 0) {
-      throw new NotFoundException('User not found');
+      throw new NotFoundError(
+        ERROR_CODES.USER_NOT_FOUND,
+        ERROR_MESSAGES.USER_NOT_FOUND,
+      );
     }
   }
 
@@ -75,11 +80,15 @@ export class TelegramBindingService {
       select: { telegramBotId: true },
     });
     if (!user) {
-      throw new NotFoundException('User not found');
+      throw new NotFoundError(
+        ERROR_CODES.USER_NOT_FOUND,
+        ERROR_MESSAGES.USER_NOT_FOUND,
+      );
     }
     if (!user.telegramBotId) {
-      throw new BadRequestException(
-        'Cannot launch: user target is mock-server (no bot assigned)',
+      throw new ValidationError(
+        ERROR_CODES.TELEGRAM_LAUNCH_MOCK_TARGET,
+        ERROR_MESSAGES.TELEGRAM_LAUNCH_MOCK_TARGET,
       );
     }
 
@@ -88,8 +97,9 @@ export class TelegramBindingService {
       select: { botUsername: true },
     });
     if (!bot?.botUsername) {
-      throw new BadRequestException(
-        'Cannot launch: bot has no username configured',
+      throw new ValidationError(
+        ERROR_CODES.TELEGRAM_LAUNCH_NO_USERNAME,
+        ERROR_MESSAGES.TELEGRAM_LAUNCH_NO_USERNAME,
       );
     }
 

@@ -1,4 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import type { TaxiCity } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
@@ -47,7 +50,11 @@ export class TaxiCitiesService extends CrudService<
   ): Promise<Record<string, unknown>> {
     const name = requireNonEmptyString(dto.name, 'name', 100);
     const distanceKm = requireNonNegativeInt(dto.distanceKm, 'distanceKm');
-    await this.ensureUnique({ name }, `City name already exists: "${name}"`);
+    await this.ensureUnique(
+      { name },
+      ERROR_CODES.TAXI_CITY_NAME_CONFLICT,
+      ERROR_MESSAGES.TAXI_CITY_NAME_CONFLICT(name),
+    );
     return {
       name,
       distanceKm,
@@ -64,7 +71,8 @@ export class TaxiCitiesService extends CrudService<
       const name = requireNonEmptyString(dto.name, 'name', 100);
       await this.ensureUnique(
         { name },
-        `City name already exists: "${name}"`,
+        ERROR_CODES.TAXI_CITY_NAME_CONFLICT,
+        ERROR_MESSAGES.TAXI_CITY_NAME_CONFLICT(name),
         id,
       );
       dto = { ...dto, name };
@@ -92,8 +100,9 @@ export class TaxiCitiesService extends CrudService<
       },
     });
     if (confirmedOrders > 0) {
-      throw new BadRequestException(
-        'City is referenced by submitted taxi orders and cannot be deleted',
+      throw new ValidationError(
+        ERROR_CODES.TAXI_CITY_REFERENCED,
+        ERROR_MESSAGES.TAXI_CITY_REFERENCED,
       );
     }
     await this.prisma.$transaction([

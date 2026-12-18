@@ -1,6 +1,25 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TaxiDynamicOptionsService } from './taxi-dynamic-options.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const optionFindUnique = vi.fn();
@@ -85,9 +104,11 @@ describe('TaxiDynamicOptionsService', () => {
     });
 
     for (const bad of [undefined, null, 0, -1, 2.5]) {
-      await expect(
+      await expectDomainError(
         service.createForStep('step-1', { label: 'x', value: bad as never }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.VALIDATION_POSITIVE_INT,
+        ERROR_MESSAGES.VALIDATION_POSITIVE_INT('value'),
+      );
     }
     expect(prisma.optionCreate).toHaveBeenCalledTimes(1);
   });
@@ -108,9 +129,11 @@ describe('TaxiDynamicOptionsService', () => {
 
   it('throws 404 for an unknown parent step', async () => {
     prisma.stepFindUnique.mockResolvedValue(null);
-    await expect(
+    await expectDomainError(
       service.createForStep('ghost', { label: 'x' }),
-    ).rejects.toThrow(NotFoundException);
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND('Dynamic step'),
+    );
     expect(prisma.optionCreate).not.toHaveBeenCalled();
   });
 
@@ -119,9 +142,11 @@ describe('TaxiDynamicOptionsService', () => {
       id: 'step-1',
       systemKey: null,
     });
-    await expect(
+    await expectDomainError(
       service.createForStep('step-1', { label: '  ' }),
-    ).rejects.toThrow(BadRequestException);
+      ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+      ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('label'),
+    );
   });
 
   it('lists options of one step ordered for the wizard buttons', async () => {
@@ -139,8 +164,10 @@ describe('TaxiDynamicOptionsService', () => {
 
   it('throws 404 in listByStep for an unknown step', async () => {
     prisma.stepFindUnique.mockResolvedValue(null);
-    await expect(service.listByStep('ghost')).rejects.toThrow(
-      NotFoundException,
+    await expectDomainError(
+      service.listByStep('ghost'),
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND('Dynamic step'),
     );
   });
 
@@ -183,8 +210,10 @@ describe('TaxiDynamicOptionsService', () => {
 
   it('throws 404 for an unknown option on update', async () => {
     prisma.optionFindUnique.mockResolvedValue(null);
-    await expect(service.update('nope', { label: 'x' })).rejects.toThrow(
-      NotFoundException,
+    await expectDomainError(
+      service.update('nope', { label: 'x' }),
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND('Dynamic option'),
     );
   });
 

@@ -1,13 +1,32 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { MockBotStreamEventDto } from '../dto/mock-bot.dto.js';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import {
   MessageKind,
   MessageSenderRole,
 } from '../../generated/prisma/enums.js';
+import type { MockBotStreamEventDto } from '../dto/mock-bot.dto.js';
 import { ChatEventsService } from './chat-events.service.js';
 import type { MessageChannelService } from './message-channel.service.js';
 import { MockBotService } from './mock-bot.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const conversationFindMany = vi.fn();
@@ -169,12 +188,14 @@ describe('MockBotService', () => {
   });
 
   describe('getConversationMessages', () => {
-    it('should throw NotFoundException when conversation does not exist', async () => {
+    it('should throw the domain not-found error when conversation does not exist', async () => {
       prismaMock.conversationFindUnique.mockResolvedValue(null);
 
-      await expect(
+      await expectDomainError(
         service.getConversationMessages('unknown-user'),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.CHAT_CONVERSATION_NOT_FOUND,
+        ERROR_MESSAGES.CHAT_CONVERSATION_NOT_FOUND,
+      );
     });
 
     it('should return messages ordered by createdAt ascending', async () => {
@@ -325,32 +346,42 @@ describe('MockBotService', () => {
   });
 
   describe('replyAsBot', () => {
-    it('should throw BadRequestException when content is empty AND no buttons', async () => {
-      await expect(service.replyAsBot('user-1', '')).rejects.toThrow(
-        BadRequestException,
+    it('should throw the domain validation error when content is empty AND no buttons', async () => {
+      await expectDomainError(
+        service.replyAsBot('user-1', ''),
+        ERROR_CODES.MOCK_REPLY_EMPTY,
+        ERROR_MESSAGES.MOCK_REPLY_EMPTY,
       );
-      await expect(service.replyAsBot('user-1', '   ')).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.replyAsBot('user-1', '   '),
+        ERROR_CODES.MOCK_REPLY_EMPTY,
+        ERROR_MESSAGES.MOCK_REPLY_EMPTY,
       );
-      await expect(service.replyAsBot('user-1', undefined, [])).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.replyAsBot('user-1', undefined, []),
+        ERROR_CODES.MOCK_REPLY_EMPTY,
+        ERROR_MESSAGES.MOCK_REPLY_EMPTY,
       );
     });
 
-    it('should throw BadRequestException when content exceeds max length', async () => {
+    it('should throw the domain validation error when content exceeds max length', async () => {
       const longContent = 'a'.repeat(4001);
 
-      await expect(service.replyAsBot('user-1', longContent)).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.replyAsBot('user-1', longContent),
+        ERROR_CODES.MOCK_REPLY_TOO_LONG,
+        ERROR_MESSAGES.MOCK_REPLY_TOO_LONG(4000),
       );
     });
 
-    it('should throw BadRequestException when buttons fail validation', async () => {
-      await expect(
+    it('should throw the button validation error when buttons fail validation', async () => {
+      await expectDomainError(
         service.replyAsBot('user-1', 'ok', [
           { title: '', callbackData: 'cb' } as any,
         ]),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.BUTTON_TITLE_EMPTY,
+        ERROR_MESSAGES.BUTTON_TITLE_EMPTY(0),
+      );
     });
 
     it('should accept reply with only buttons (no text)', async () => {
@@ -686,9 +717,11 @@ describe('MockBotService', () => {
         });
         prismaMock.messageFindUnique.mockResolvedValue(null);
 
-        await expect(
+        await expectDomainError(
           service.replyAsBot('user-1', 'answer', undefined, null, 'msg-nope'),
-        ).rejects.toThrow(BadRequestException);
+          ERROR_CODES.MOCK_REPLY_TARGET_INVALID,
+          ERROR_MESSAGES.MOCK_REPLY_TARGET_INVALID,
+        );
         expect(prismaMock.messageCreate).not.toHaveBeenCalled();
         expect(prismaMock.conversationUpsert).not.toHaveBeenCalled();
         expect(chatEventsMock.publish).not.toHaveBeenCalled();
@@ -704,9 +737,11 @@ describe('MockBotService', () => {
           conversationId: 'conv-other',
         });
 
-        await expect(
+        await expectDomainError(
           service.replyAsBot('user-1', 'answer', undefined, null, 'msg-u1'),
-        ).rejects.toThrow(BadRequestException);
+          ERROR_CODES.MOCK_REPLY_TARGET_INVALID,
+          ERROR_MESSAGES.MOCK_REPLY_TARGET_INVALID,
+        );
         expect(prismaMock.messageCreate).not.toHaveBeenCalled();
       });
 
@@ -720,9 +755,11 @@ describe('MockBotService', () => {
           senderRole: MessageSenderRole.BOT,
         });
 
-        await expect(
+        await expectDomainError(
           service.replyAsBot('user-1', 'answer', undefined, null, 'msg-u1'),
-        ).rejects.toThrow(BadRequestException);
+          ERROR_CODES.MOCK_REPLY_TARGET_INVALID,
+          ERROR_MESSAGES.MOCK_REPLY_TARGET_INVALID,
+        );
         expect(prismaMock.messageCreate).not.toHaveBeenCalled();
       });
 
@@ -730,9 +767,11 @@ describe('MockBotService', () => {
         prismaMock.conversationFindUnique.mockResolvedValue(null);
         prismaMock.messageFindUnique.mockResolvedValue(telegramTarget);
 
-        await expect(
+        await expectDomainError(
           service.replyAsBot('user-1', 'answer', undefined, null, 'msg-u1'),
-        ).rejects.toThrow(BadRequestException);
+          ERROR_CODES.MOCK_REPLY_TARGET_INVALID,
+          ERROR_MESSAGES.MOCK_REPLY_TARGET_INVALID,
+        );
         expect(prismaMock.messageCreate).not.toHaveBeenCalled();
       });
 

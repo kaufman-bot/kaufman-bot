@@ -1,9 +1,16 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictError, NotFoundError } from '../errors/app-error.js';
+import { ERROR_CODES } from '../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../errors/error-messages.js';
+import { parseOrThrow } from '../errors/zod-parse.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { booleanSchema } from '../schemas/boolean.schema.js';
+import { hhMmSchema } from '../schemas/hh-mm.schema.js';
+import {
+  nonEmptyStringErrorCode,
+  nonEmptyStringSchema,
+} from '../schemas/non-empty-string.schema.js';
+import { nonNegativeIntSchema } from '../schemas/non-negative-int.schema.js';
+import { positiveIntSchema } from '../schemas/positive-int.schema.js';
 
 /**
  * Minimal storage contract behind the generic CRUD flow (design D3). The
@@ -33,58 +40,52 @@ export interface CrudDelegate<Row extends { id: string }> {
 
 /**
  * Trims and requires a non-empty string; `maxLength` caps the length when
- * given (dictionary names use 100, license plates are uncapped).
+ * given (dictionary names use 100, license plates are uncapped). Throws a
+ * domain ValidationError (400) with the schema's verbatim message.
  */
 export function requireNonEmptyString(
   value: unknown,
   field: string,
   maxLength?: number,
 ): string {
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new BadRequestException(`${field} must be a non-empty string`);
-  }
-  const text = value.trim();
-  if (maxLength !== undefined && text.length > maxLength) {
-    throw new BadRequestException(
-      `${field} must be at most ${maxLength} characters`,
-    );
-  }
-  return text;
+  return parseOrThrow(
+    nonEmptyStringSchema(field, maxLength),
+    value,
+    nonEmptyStringErrorCode(field, maxLength),
+  );
 }
 
 export function requireNonNegativeInt(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-    throw new BadRequestException(`${field} must be a non-negative integer`);
-  }
-  return value;
+  return parseOrThrow(
+    nonNegativeIntSchema(field),
+    value,
+    ERROR_CODES.VALIDATION_NON_NEGATIVE_INT,
+  );
 }
 
 export function requirePositiveInt(value: unknown, field: string): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
-    throw new BadRequestException(`${field} must be a positive integer`);
-  }
-  return value;
+  return parseOrThrow(
+    positiveIntSchema(field),
+    value,
+    ERROR_CODES.VALIDATION_POSITIVE_INT,
+  );
 }
 
 export function requireHhMm(value: unknown): string {
-  if (typeof value !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) {
-    throw new BadRequestException(
-      'time must be in HH:MM format (00:00..23:59)',
-    );
-  }
-  return value;
+  return parseOrThrow(hhMmSchema, value, ERROR_CODES.VALIDATION_HH_MM);
 }
 
 export function requireBoolean(value: unknown, field: string): boolean {
-  if (typeof value !== 'boolean') {
-    throw new BadRequestException(`${field} must be a boolean`);
-  }
-  return value;
+  return parseOrThrow(
+    booleanSchema(field),
+    value,
+    ERROR_CODES.VALIDATION_BOOLEAN,
+  );
 }
 
 /* ---------------------------- shared lookup checks ---------------------------- */
 
-/** 404 unless the delegate holds a row with this id. */
+/** 404 domain error unless the delegate holds a row with this id. */
 export async function requireExisting<Row extends { id: string }>(
   delegate: CrudDelegate<Row>,
   id: string,
@@ -93,21 +94,25 @@ export async function requireExisting<Row extends { id: string }>(
 ): Promise<Row> {
   const row = await delegate.findUnique({ where: { id }, include });
   if (!row) {
-    throw new NotFoundException(`${label} not found`);
+    throw new NotFoundError(
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND(label),
+    );
   }
   return row;
 }
 
-/** 409 when another row (different id) already holds the unique key. */
+/** 409 domain error when another row (different id) holds the unique key. */
 export async function ensureUnique<Row extends { id: string }>(
   delegate: CrudDelegate<Row>,
   where: Record<string, unknown>,
+  code: string,
   message: string,
   excludeId?: string,
 ): Promise<void> {
   const existing = await delegate.findUnique({ where });
   if (existing && existing.id !== excludeId) {
-    throw new ConflictException(message);
+    throw new ConflictError(code, message);
   }
 }
 
@@ -196,17 +201,18 @@ export abstract class CrudService<
     await this.delegate.delete({ where: { id } });
   }
 
-  /** 404 unless this resource holds the id (uses the row include). */
+  /** 404 domain error unless this resource holds the id (uses the row include). */
   protected requireExisting(id: string): Promise<Row> {
     return requireExisting(this.delegate, id, this.label, this.rowInclude);
   }
 
-  /** 409 when another row already holds the unique key. */
+  /** 409 domain error when another row already holds the unique key. */
   protected ensureUnique(
     where: Record<string, unknown>,
+    code: string,
     message: string,
     excludeId?: string,
   ): Promise<void> {
-    return ensureUnique(this.delegate, where, message, excludeId);
+    return ensureUnique(this.delegate, where, code, message, excludeId);
   }
 }

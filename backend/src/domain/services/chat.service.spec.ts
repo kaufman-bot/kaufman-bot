@@ -1,12 +1,27 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
 import { firstValueFrom, Subject, take, toArray } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { ChatEventsService } from './chat-events.service.js';
 import { ChatService } from './chat.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const conversationFindUnique = vi.fn();
@@ -231,23 +246,34 @@ describe('ChatService', () => {
   });
 
   describe('sendMessage', () => {
-    it('should throw BadRequestException when content is empty', async () => {
-      const user = makeUser();
-
-      await expect(service.sendMessage(user, '')).rejects.toThrow(
-        BadRequestException,
+    it('should throw the domain validation error when content is empty', async () => {
+      await expectDomainError(
+        service.sendMessage(makeUser(), ''),
+        ERROR_CODES.CHAT_MESSAGE_EMPTY,
+        ERROR_MESSAGES.CHAT_MESSAGE_EMPTY,
       );
-      await expect(service.sendMessage(user, '   ')).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.sendMessage(makeUser(), '   '),
+        ERROR_CODES.CHAT_MESSAGE_EMPTY,
+        ERROR_MESSAGES.CHAT_MESSAGE_EMPTY,
       );
     });
 
-    it('should throw BadRequestException when content exceeds max length', async () => {
-      const user = makeUser();
+    it('treats a non-string content as empty (schema preprocess)', async () => {
+      await expectDomainError(
+        service.sendMessage(makeUser(), 42 as unknown as string),
+        ERROR_CODES.CHAT_MESSAGE_EMPTY,
+        ERROR_MESSAGES.CHAT_MESSAGE_EMPTY,
+      );
+    });
+
+    it('should throw the domain validation error when content exceeds max length', async () => {
       const longContent = 'a'.repeat(4001);
 
-      await expect(service.sendMessage(user, longContent)).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.sendMessage(makeUser(), longContent),
+        ERROR_CODES.CHAT_MESSAGE_TOO_LONG,
+        ERROR_MESSAGES.CHAT_MESSAGE_TOO_LONG(4000),
       );
     });
 
@@ -698,19 +724,23 @@ describe('ChatService', () => {
     });
 
     it('rejects empty callbackData', async () => {
-      await expect(
+      await expectDomainError(
         service.submitButtonCallback(makeUser(), { callbackData: '   ' }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.CHAT_CALLBACK_EMPTY,
+        ERROR_MESSAGES.CHAT_CALLBACK_EMPTY,
+      );
       expect(prismaMock.messageCreate).not.toHaveBeenCalled();
       expect(botPluginsMock.dispatchAndReply).not.toHaveBeenCalled();
     });
 
     it(`rejects callbackData longer than 256 characters`, async () => {
-      await expect(
+      await expectDomainError(
         service.submitButtonCallback(makeUser(), {
           callbackData: 'x'.repeat(257),
         }),
-      ).rejects.toThrow(BadRequestException);
+        ERROR_CODES.CHAT_CALLBACK_TOO_LONG,
+        ERROR_MESSAGES.CHAT_CALLBACK_TOO_LONG(256),
+      );
     });
   });
 
@@ -768,12 +798,14 @@ describe('ChatService', () => {
   });
 
   describe('getConversationByUserId', () => {
-    it('should throw NotFoundException when conversation does not exist', async () => {
+    it('should throw the domain not-found error when conversation does not exist', async () => {
       prismaMock.conversationFindUnique.mockResolvedValue(null);
 
-      await expect(
+      await expectDomainError(
         service.getConversationByUserId('unknown-user'),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.CHAT_CONVERSATION_NOT_FOUND,
+        ERROR_MESSAGES.CHAT_CONVERSATION_NOT_FOUND,
+      );
     });
 
     it('should return the conversation when it exists', async () => {
@@ -798,8 +830,10 @@ describe('ChatService', () => {
       const user = { ...makeUser(), telegramBotId: 'bot-1' };
       prismaMock.telegramBotFindUnique.mockResolvedValue({ isActive: false });
 
-      await expect(service.sendMessage(user as any, 'hello')).rejects.toThrow(
-        ConflictException,
+      await expectDomainError(
+        service.sendMessage(user as any, 'hello'),
+        ERROR_CODES.CHAT_TRANSPORT_DISABLED,
+        ERROR_MESSAGES.CHAT_TRANSPORT_DISABLED,
       );
       // Message should NOT be written
       expect(prismaMock.conversationUpsert).not.toHaveBeenCalled();
@@ -856,9 +890,11 @@ describe('ChatService', () => {
       const user = { ...makeUser(), telegramBotId: 'bot-2' };
       prismaMock.telegramBotFindUnique.mockResolvedValue({ isActive: false });
 
-      await expect(
+      await expectDomainError(
         service.submitButtonCallback(user as any, { callbackData: 'test' }),
-      ).rejects.toThrow(ConflictException);
+        ERROR_CODES.CHAT_TRANSPORT_DISABLED,
+        ERROR_MESSAGES.CHAT_TRANSPORT_DISABLED,
+      );
     });
   });
 });

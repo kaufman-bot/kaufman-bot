@@ -1,9 +1,23 @@
+import { Injectable } from '@nestjs/common';
+import { DEFAULT_KEY_NAME } from '../../constants/auth.constants.js';
+import { ApiKeysService } from '../../crud/services/api-keys.service.js';
+import { ConflictError, UnauthorizedError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
+import type { ApiKey, User } from '../../generated/prisma/client.js';
+import { Role } from '../../generated/prisma/client.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
+import { apiKeySchema } from '../../schemas/api-key.schema.js';
+import { emailSchema } from '../../schemas/email.schema.js';
+import { languageSchema } from '../../schemas/language.schema.js';
+import { passwordSchema } from '../../schemas/password.schema.js';
+import { profileUserSchema } from '../../schemas/profile-user.schema.js';
 import {
-  BadRequestException,
-  ConflictException,
-  Injectable,
-  UnauthorizedException,
-} from '@nestjs/common';
+  timezoneErrorCode,
+  timezoneSchema,
+} from '../../schemas/timezone.schema.js';
+import { hashPassword } from '../../utils/hashPassword.js';
 import {
   AuthProfileDto,
   AuthProfileUserDto,
@@ -12,30 +26,17 @@ import {
   RegisterRequestDto,
   UpdateProfileRequestDto,
 } from '../dto/auth.dto.js';
-import type { ApiKey, User } from '../../generated/prisma/client.js';
-import { Role } from '../../generated/prisma/client.js';
-import type { Language } from '../../generated/prisma/enums.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
-import { hashPassword } from '../../utils/hashPassword.js';
-import {
-  normalizeLanguage,
-  SUPPORTED_LANGUAGES,
-} from '../../utils/language.js';
-import { ApiKeysService } from '../../crud/services/api-keys.service.js';
-
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-/** Minimum password length enforced by the registration endpoint. */
-const MIN_PASSWORD_LENGTH = 8;
-
-/** Name of the key issued automatically on registration. */
-const DEFAULT_KEY_NAME = 'Default key';
 
 /**
  * Authentication use cases. Registration is a workflow (validate the
  * credentials, create the account, issue its first key) rather than a CRUD
  * operation, so it lives here and not in UsersService, which only manages
  * account rows.
+ *
+ * Input validation and value normalization run through the Zod schemas in
+ * `src/schemas/` (`parseOrThrow` at the top of each public method); every
+ * failure is a domain `AppError` — the HTTP status is picked by the global
+ * filter, the message texts come from `error-messages.ts`.
  */
 @Injectable()
 export class AuthService {
@@ -46,11 +47,22 @@ export class AuthService {
 
   /** Creates a USER account and its first API key (secret revealed once). */
   async register(dto: RegisterRequestDto): Promise<AuthRegisterDto> {
-    const email = this.normalizeEmail(dto.email?.trim());
-    const password = this.normalizePassword(dto.password?.trim());
+    const email = parseOrThrow(
+      emailSchema,
+      dto.email,
+      ERROR_CODES.AUTH_EMAIL_INVALID,
+    );
+    const password = parseOrThrow(
+      passwordSchema,
+      dto.password,
+      ERROR_CODES.AUTH_PASSWORD_TOO_SHORT,
+    );
 
     if (await this.prisma.user.findUnique({ where: { email } })) {
-      throw new ConflictException('User with this e-mail already exists');
+      throw new ConflictError(
+        ERROR_CODES.AUTH_EMAIL_TAKEN,
+        ERROR_MESSAGES.AUTH_EMAIL_TAKEN,
+      );
     }
 
     const user = await this.prisma.user.create({
@@ -72,14 +84,18 @@ export class AuthService {
    * expired, or owned by an inactive user.
    */
   async login(dto: LoginRequestDto): Promise<AuthProfileDto> {
-    const key = typeof dto.apiKey === 'string' ? dto.apiKey.trim() : '';
-    if (!key) {
-      throw new BadRequestException('API key is required');
-    }
+    const key = parseOrThrow(
+      apiKeySchema,
+      dto.apiKey,
+      ERROR_CODES.AUTH_API_KEY_REQUIRED,
+    );
 
     const result = await this.apiKeys.findActiveByKey(key);
     if (result.status === 'rejected') {
-      throw new UnauthorizedException('Invalid API key');
+      throw new UnauthorizedError(
+        ERROR_CODES.AUTH_API_KEY_INVALID,
+        ERROR_MESSAGES.AUTH_API_KEY_INVALID,
+      );
     }
 
     return this.profileAsync(result.value.user, result.value.apiKey);
@@ -118,14 +134,18 @@ export class AuthService {
     apiKey: ApiKey,
     dto: UpdateProfileRequestDto,
   ): Promise<AuthProfileDto> {
+    const parsedTimezone = parseOrThrow(
+      timezoneSchema,
+      dto.timezone,
+      timezoneErrorCode,
+    );
     const timezone =
-      dto.timezone === undefined
-        ? user.timezone
-        : dto.timezone === null
-          ? null
-          : this.normalizeTimezone(dto.timezone);
-
-    const language = this.resolveLanguage(dto.language, user.language);
+      parsedTimezone === undefined ? user.timezone : parsedTimezone;
+    const language = parseOrThrow(
+      languageSchema(user.language),
+      dto.language,
+      ERROR_CODES.AUTH_LANGUAGE_UNSUPPORTED,
+    );
 
     const updated = await this.prisma.user.update({
       where: { id: user.id },
@@ -135,38 +155,12 @@ export class AuthService {
     return this.profileAsync(updated, apiKey);
   }
 
-  /**
-   * Active language of the profile update: an absent or null selector keeps the
-   * stored language, anything outside the supported codes is a 400 listing the
-   * allowed ones.
-   */
-  private resolveLanguage(
-    raw: string | null | undefined,
-    fallback: Language,
-  ): Language {
-    if (raw === undefined || raw === null) {
-      return fallback;
-    }
-    const language = normalizeLanguage(raw);
-    if (!language) {
-      throw new BadRequestException(
-        `Unsupported language: expected one of ${SUPPORTED_LANGUAGES.join(', ')}`,
-      );
-    }
-    return language;
-  }
-
   private toProfileSync(user: User): AuthProfileUserDto {
-    return {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-      isActive: user.isActive,
-      timezone: user.timezone,
-      language: user.language,
+    return profileUserSchema.parse({
+      ...user,
       telegramBotId: user.telegramBotId ?? null,
       telegramBotName: null,
-    } satisfies AuthProfileUserDto;
+    });
   }
 
   private async toProfile(user: User): Promise<AuthProfileUserDto> {
@@ -178,52 +172,10 @@ export class AuthService {
       });
       telegramBotName = bot?.name ?? null;
     }
-    return {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-      isActive: user.isActive,
-      timezone: user.timezone,
-      language: user.language,
+    return profileUserSchema.parse({
+      ...user,
       telegramBotId: user.telegramBotId ?? null,
       telegramBotName,
-    } satisfies AuthProfileUserDto;
-  }
-
-  private normalizeTimezone(value: string): string {
-    const trimmed = typeof value === 'string' ? value.trim() : '';
-    if (!trimmed) {
-      throw new BadRequestException(
-        'timezone must be a non-empty IANA time zone or null',
-      );
-    }
-    try {
-      new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
-    } catch {
-      throw new BadRequestException(
-        `timezone must be a valid IANA time zone, received "${trimmed}"`,
-      );
-    }
-    return trimmed;
-  }
-
-  private normalizeEmail(value?: string): string {
-    const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    if (!EMAIL.test(email)) {
-      throw new BadRequestException('A valid e-mail is required');
-    }
-
-    return email;
-  }
-
-  private normalizePassword(value?: string): string {
-    const password = typeof value === 'string' ? value : '';
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      throw new BadRequestException(
-        `Password must be at least ${MIN_PASSWORD_LENGTH} characters`,
-      );
-    }
-
-    return password;
+    });
   }
 }

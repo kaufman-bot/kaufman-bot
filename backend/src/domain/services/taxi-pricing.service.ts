@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import {
   AutoCalcRequestDto,
   AutoCalcResultDto,
@@ -7,6 +7,9 @@ import {
   normalizePair,
   requirePrice,
 } from '../../crud/services/taxi-price-matrix.service.js';
+import { ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 
 /**
@@ -29,14 +32,16 @@ export class TaxiPricingService {
       orderBy: [{ distanceKm: 'asc' }],
     });
     if (cities.length < 2) {
-      throw new BadRequestException(
-        'Auto-calc requires at least two active cities',
+      throw new ValidationError(
+        ERROR_CODES.TAXI_AUTO_CALC_CITIES,
+        ERROR_MESSAGES.TAXI_AUTO_CALC_CITIES,
       );
     }
     const totalKm = cities[cities.length - 1].distanceKm - cities[0].distanceKm;
     if (totalKm === 0) {
-      throw new BadRequestException(
-        'Extreme cities have the same km marker; auto-calc is impossible',
+      throw new ValidationError(
+        ERROR_CODES.TAXI_AUTO_CALC_EXTREME,
+        ERROR_MESSAGES.TAXI_AUTO_CALC_EXTREME,
       );
     }
     const pricePerKm = price / totalKm;

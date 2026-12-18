@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import type { TaxiExtraService } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
@@ -49,7 +51,11 @@ export class TaxiExtraServicesService extends CrudService<
   ): Promise<Record<string, unknown>> {
     const name = requireNonEmptyString(dto.name, 'name', 100);
     const surcharge = requireNonNegativeInt(dto.surcharge, 'surcharge');
-    await this.ensureUnique({ name }, `Service name already exists: "${name}"`);
+    await this.ensureUnique(
+      { name },
+      ERROR_CODES.TAXI_SERVICE_NAME_CONFLICT,
+      ERROR_MESSAGES.TAXI_SERVICE_NAME_CONFLICT(name),
+    );
     return {
       name,
       surcharge,
@@ -67,7 +73,8 @@ export class TaxiExtraServicesService extends CrudService<
       const name = requireNonEmptyString(dto.name, 'name', 100);
       await this.ensureUnique(
         { name },
-        `Service name already exists: "${name}"`,
+        ERROR_CODES.TAXI_SERVICE_NAME_CONFLICT,
+        ERROR_MESSAGES.TAXI_SERVICE_NAME_CONFLICT(name),
         id,
       );
       dto = { ...dto, name };

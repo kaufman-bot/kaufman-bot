@@ -1,9 +1,7 @@
-import {
-  BadRequestException,
-  ConflictException,
-  NotFoundException,
-} from '@nestjs/common';
 import { describe, expect, it, vi } from 'vitest';
+import { AppError, ValidationError } from '../errors/app-error.js';
+import { ERROR_CODES } from '../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../errors/error-messages.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CrudController } from './crud.controller.js';
 import {
@@ -16,6 +14,31 @@ import {
   requirePositiveInt,
   type CrudDelegate,
 } from './crud.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
+
+/** Runs a sync helper through a promise so the shared assert applies. */
+const expectSyncError = (
+  run: () => unknown,
+  code: string,
+  message: string,
+): Promise<void> =>
+  expectDomainError(Promise.resolve().then(run), code, message);
 
 interface Row extends Record<string, unknown> {
   id: string;
@@ -101,7 +124,8 @@ class WidgetsService extends CrudService<
 class GuardedWidgetsService extends WidgetsService {
   protected override async assertDeletable(row: Row): Promise<void> {
     if (row.locked === true) {
-      throw new BadRequestException(
+      throw new ValidationError(
+        'WIDGET_REFERENCED',
         'Widget is referenced by an active flow and cannot be deleted',
       );
     }
@@ -122,11 +146,15 @@ describe('CrudService flow', () => {
   it('create validates values (400) before touching storage', async () => {
     const { delegate } = makeDelegate();
     const service = new WidgetsService(delegate);
-    await expect(service.create({ name: '' })).rejects.toThrow(
-      BadRequestException,
+    await expectDomainError(
+      service.create({ name: '' }),
+      ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+      ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('name'),
     );
-    await expect(service.create({ name: '   ' })).rejects.toThrow(
-      BadRequestException,
+    await expectDomainError(
+      service.create({ name: '   ' }),
+      ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+      ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('name'),
     );
     expect(delegate.create).not.toHaveBeenCalled();
   });
@@ -146,11 +174,10 @@ describe('CrudService flow', () => {
   it('update answers 404 with the labeled message for an unknown id', async () => {
     const { delegate } = makeDelegate();
     const service = new WidgetsService(delegate);
-    await expect(service.update('ghost', { name: 'X' })).rejects.toThrow(
-      'Widget not found',
-    );
-    await expect(service.update('ghost', { name: 'X' })).rejects.toThrow(
-      NotFoundException,
+    await expectDomainError(
+      service.update('ghost', { name: 'X' }),
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND('Widget'),
     );
     expect(delegate.update).not.toHaveBeenCalled();
   });
@@ -158,7 +185,11 @@ describe('CrudService flow', () => {
   it('remove answers 404 for an unknown id', async () => {
     const { delegate } = makeDelegate();
     const service = new WidgetsService(delegate);
-    await expect(service.remove('ghost')).rejects.toThrow(NotFoundException);
+    await expectDomainError(
+      service.remove('ghost'),
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND('Widget'),
+    );
     expect(delegate.delete).not.toHaveBeenCalled();
   });
 
@@ -237,38 +268,66 @@ describe('CrudController delegate handlers', () => {
 });
 
 describe('shared stack helpers', () => {
-  it('requireNonEmptyString trims and enforces the length cap', () => {
+  it('requireNonEmptyString trims and enforces the length cap', async () => {
     expect(requireNonEmptyString('  x  ', 'name', 100)).toBe('x');
-    expect(() => requireNonEmptyString('', 'name', 100)).toThrow(
-      BadRequestException,
+    await expectSyncError(
+      () => requireNonEmptyString('', 'name', 100),
+      ERROR_CODES.VALIDATION_NON_EMPTY_STRING,
+      ERROR_MESSAGES.VALIDATION_NON_EMPTY_STRING('name'),
     );
-    expect(() => requireNonEmptyString('y'.repeat(101), 'name', 100)).toThrow(
-      'name must be at most 100 characters',
+    await expectSyncError(
+      () => requireNonEmptyString('y'.repeat(101), 'name', 100),
+      ERROR_CODES.VALIDATION_MAX_LENGTH,
+      ERROR_MESSAGES.VALIDATION_MAX_LENGTH('name', 100),
     );
     expect(requireNonEmptyString('y'.repeat(101), 'plate')).toHaveLength(101);
   });
 
-  it('requireNonNegativeInt, requirePositiveInt and requireHhMm answer 400', () => {
+  it('requireNonNegativeInt, requirePositiveInt and requireHhMm answer 400', async () => {
     expect(requireNonNegativeInt(0, 'n')).toBe(0);
-    expect(() => requireNonNegativeInt(-1, 'n')).toThrow(BadRequestException);
-    expect(() => requireNonNegativeInt(1.5, 'n')).toThrow(BadRequestException);
+    await expectSyncError(
+      () => requireNonNegativeInt(-1, 'n'),
+      ERROR_CODES.VALIDATION_NON_NEGATIVE_INT,
+      ERROR_MESSAGES.VALIDATION_NON_NEGATIVE_INT('n'),
+    );
+    await expectSyncError(
+      () => requireNonNegativeInt(1.5, 'n'),
+      ERROR_CODES.VALIDATION_NON_NEGATIVE_INT,
+      ERROR_MESSAGES.VALIDATION_NON_NEGATIVE_INT('n'),
+    );
     expect(requirePositiveInt(1, 'n')).toBe(1);
-    expect(() => requirePositiveInt(0, 'n')).toThrow(BadRequestException);
+    await expectSyncError(
+      () => requirePositiveInt(0, 'n'),
+      ERROR_CODES.VALIDATION_POSITIVE_INT,
+      ERROR_MESSAGES.VALIDATION_POSITIVE_INT('n'),
+    );
     expect(requireHhMm('09:30')).toBe('09:30');
-    expect(() => requireHhMm('24:00')).toThrow(BadRequestException);
+    await expectSyncError(
+      () => requireHhMm('24:00'),
+      ERROR_CODES.VALIDATION_HH_MM,
+      ERROR_MESSAGES.VALIDATION_HH_MM,
+    );
   });
 
   it('ensureUnique conflicts with another row but not with itself', async () => {
     const { delegate, rows } = makeDelegate();
     const existing = await delegate.create({ data: { name: 'A' } });
+    await expectDomainError(
+      ensureUnique(delegate, { name: 'A' }, 'TEST_CONFLICT', 'name taken'),
+      'TEST_CONFLICT',
+      'name taken',
+    );
     await expect(
-      ensureUnique(delegate, { name: 'A' }, 'taken'),
-    ).rejects.toThrow(ConflictException);
-    await expect(
-      ensureUnique(delegate, { name: 'A' }, 'taken', existing.id),
+      ensureUnique(
+        delegate,
+        { name: 'A' },
+        'TEST_CONFLICT',
+        'name taken',
+        existing.id,
+      ),
     ).resolves.toBeUndefined();
     await expect(
-      ensureUnique(delegate, { name: 'B' }, 'taken'),
+      ensureUnique(delegate, { name: 'B' }, 'TEST_CONFLICT', 'name taken'),
     ).resolves.toBeUndefined();
     expect(rows.size).toBe(1);
   });
@@ -279,8 +338,10 @@ describe('shared stack helpers', () => {
     await expect(requireExisting(delegate, created.id, 'Widget')).resolves.toBe(
       created,
     );
-    await expect(requireExisting(delegate, 'ghost', 'Widget')).rejects.toThrow(
-      'Widget not found',
+    await expectDomainError(
+      requireExisting(delegate, 'ghost', 'Widget'),
+      ERROR_CODES.COMMON_NOT_FOUND,
+      ERROR_MESSAGES.COMMON_NOT_FOUND('Widget'),
     );
   });
 });

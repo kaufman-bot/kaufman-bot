@@ -1,6 +1,25 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { TelegramBindingService } from './telegram-binding.service.js';
+
+/** Asserts the promise rejects with a domain error carrying code+message. */
+const expectDomainError = async (
+  promise: Promise<unknown>,
+  code: string,
+  message: string,
+): Promise<void> => {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(AppError);
+  expect((caught as AppError).code).toBe(code);
+  expect((caught as AppError).message).toBe(message);
+};
 
 const makePrismaMock = () => {
   const telegramBotFindFirst = vi.fn();
@@ -90,18 +109,22 @@ describe('TelegramBindingService', () => {
     it('throws NotFound when bot is foreign or missing', async () => {
       prisma.telegramBotFindFirst.mockResolvedValue(null);
 
-      await expect(
+      await expectDomainError(
         service.setTarget('admin-2', 'user-1', 'bot-of-admin-1'),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+      );
     });
 
     it('throws NotFound when user does not exist', async () => {
       prisma.telegramBotFindFirst.mockResolvedValue({ id: 'bot-1' });
       prisma.userUpdateMany.mockResolvedValue({ count: 0 });
 
-      await expect(
+      await expectDomainError(
         service.setTarget('admin-1', 'nonexistent', 'bot-1'),
-      ).rejects.toThrow(NotFoundException);
+        ERROR_CODES.USER_NOT_FOUND,
+        ERROR_MESSAGES.USER_NOT_FOUND,
+      );
     });
 
     it('never touches telegramChatId on target change (rebind only via /start)', async () => {
@@ -143,8 +166,10 @@ describe('TelegramBindingService', () => {
     it('rejects launch when target is mock-server', async () => {
       prisma.userFindUnique.mockResolvedValue({ telegramBotId: null });
 
-      await expect(service.launch('user-1')).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.launch('user-1'),
+        ERROR_CODES.TELEGRAM_LAUNCH_MOCK_TARGET,
+        ERROR_MESSAGES.TELEGRAM_LAUNCH_MOCK_TARGET,
       );
     });
 
@@ -152,8 +177,10 @@ describe('TelegramBindingService', () => {
       prisma.userFindUnique.mockResolvedValue({ telegramBotId: 'bot-1' });
       prisma.telegramBotFindUnique.mockResolvedValue({ botUsername: null });
 
-      await expect(service.launch('user-1')).rejects.toThrow(
-        BadRequestException,
+      await expectDomainError(
+        service.launch('user-1'),
+        ERROR_CODES.TELEGRAM_LAUNCH_NO_USERNAME,
+        ERROR_MESSAGES.TELEGRAM_LAUNCH_NO_USERNAME,
       );
     });
   });

@@ -1,4 +1,7 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import type {
   TaxiDynamicOption,
   TaxiDynamicStep,
@@ -109,8 +112,9 @@ export class TaxiDynamicOptionsService extends CrudService<
    * rejected defensively (no endpoint routes to it).
    */
   protected validateCreate(_dto: CreateTaxiDynamicOptionRequestDto): never {
-    throw new BadRequestException(
-      'Options must be created under a step (POST /taxi/dynamic-steps/:id/options)',
+    throw new ValidationError(
+      ERROR_CODES.TAXI_OPTIONS_REQUIRE_STEP,
+      ERROR_MESSAGES.TAXI_OPTIONS_REQUIRE_STEP,
     );
   }
 

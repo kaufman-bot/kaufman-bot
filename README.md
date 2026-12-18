@@ -175,7 +175,7 @@ kaufman-bot/
 │   └── mcp.json            #   MCP-серверы для Qoder
 ├── .gitmodules             # Маппинг gitlink'а opwork/ на URL (без него любые
 │                           # `git submodule …` падают с exit 128)
-├── .agents/skills/         # Skills для AI-агента: контракт API, миграции, коммиты, README
+├── .agents/skills/         # Skills для AI-агента: контракт API, миграции, коммиты, стиль бэкенда, README
 ├── .github/workflows/
 │   ├── ci.yml              # Линт + сборка + unit-тесты backend/frontend на push в main
 │   └── e2e-prod.yml        # Ручной прогон: start:prod + e2e фронта и бэка + stop:prod
@@ -204,22 +204,25 @@ kaufman-bot/
 │   │   ├── schema.prisma # Схема базы данных
 │   │   └── migrations/   # Prisma-миграции
 │   ├── src/
-│   │   ├── constants/    # Общие константы (X_API_KEY)
-│   │   ├── controllers/  # REST-контроллеры: time, health, auth, api-keys, admin-users,
-│   │   │                 #   chat, mock-bot, button-presets, telegram-*, taxi-*
-│   │   ├── dto/          # DTO-классы со Swagger-декораторами
+│   │   ├── constants/    # Общие константы по доменам (auth, api-key, buttons,
+│   │   │                 #   button-presets, chat, taxi, telegram-bot)
+│   │   ├── crud/         # CRUD-зона: controllers/, dto/, services/ (users, api-keys,
+│   │   │                 #   button-presets, telegram-bots, справочники такси …)
+│   │   ├── domain/       # Доменная зона: controllers/ (use-case-маршруты), dto/,
+│   │   │                 #   interfaces/ (общие типы домена), services/ (auth, chat,
+│   │   │                 #   mock-bot, telegram-*, taxi-orders/pricing …) и plugins/ —
+│   │   │                 #   папка на плагин (ping-pong, time, settings, taxi);
+│   │   │                 #   диспетчер bot-plugins.service.ts и контракт — в корне
+│   │   ├── errors/       # Доменные ошибки: AppError + подклассы (400/401/403/404/409),
+│   │   │                 #   error-codes/error-messages, parseOrThrow, HttpExceptionFilter
+│   │   ├── schemas/      # Zod-схемы (валидация входа + DTO-мапперы), одна схема — файл
 │   │   ├── guards/       # ApiKeyGuard (x-api-key) и AdminGuard (роль ADMIN)
-│   │   ├── interfaces/   # SseMessageEvent, TelegramSender
-│   │   ├── plugins/      # BotPlugin-контракт, BotPluginsService (диспетчер + outbox sweep)
-│   │   │                 #   и сами плагины: ping-pong, time, settings, taxi
-│   │   ├── services/     # entity-CRUD (users, api-keys, chat, mock-bot, button-presets,
-│   │   │                 #   telegram-bots, taxi-catalog …) и use-case (auth, telegram-bridge,
-│   │   │                 #   taxi-orders, taxi-price-matrix, taxi-car-assignment …)
-│   │   ├── utils/        # Хелперы (хеширование, генерация ключей, клавиатуры, язык)
+│   │   ├── interfaces/   # Кросс-зонные типы: bot-webhook-port, sse-message-event, telegram-sender
+│   │   ├── utils/        # Хелперы (хеширование, генерация ключей, язык)
 │   │   ├── prisma/       # PrismaService и PrismaModule
 │   │   ├── seed/         # Seed-сервисы (админ, демо-пользователи, справочники такси)
 │   │   ├── generated/    # Сгенерированный Prisma Client (в .gitignore)
-│   │   ├── app.module.ts # Единственный Nest-модуль: контроллеры, провайдеры, BOT_PLUGINS
+│   │   ├── app.module.ts # Единственный Nest-модуль: контроллеры, провайдеры, BOT_PLUGINS, APP_FILTER
 │   │   └── main.ts       # Точка входа (Swagger + swagger.json)
 │   ├── test/
 │   │   ├── generated/    # OpenAPI SDK для e2e-тестов (npm run generate:openapi-ts)

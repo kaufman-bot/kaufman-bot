@@ -29,13 +29,25 @@
 
 `backend/src` is split into two feature zones on top of shared infrastructure
 at the `src/` root (`guards/`, `prisma/`, `constants/`, `utils/`,
-`interfaces/`, `seed/`, `app.module.ts`, `main.ts`):
+`interfaces/`, `schemas/`, `errors/`, `seed/`, `app.module.ts`, `main.ts`):
 
 - `crud/` — plain entity CRUD: `controllers/`, `services/`, `dto/`. The DTO
   contracts shared by both zones (`error.dto.ts`, `keyboard.dto.ts`) also
   live here.
 - `domain/` — business logic and use-cases: `controllers/`, `services/`,
-  `dto/`, `plugins/`.
+  `dto/`, `interfaces/` (shared domain types, one file per type),
+  `plugins/` (one folder per plugin: `ping-pong/`, `time/`, `settings/`,
+  `taxi/`; the dispatcher `bot-plugins.service.ts` and the
+  `bot-plugin.interface.ts` token stay in the folder root; a service used
+  only by one plugin lives in that plugin's folder —
+  `taxi-car-assignment.service.ts` in `taxi/`).
+- `schemas/` — Zod validation & DTO-mapper schemas, one schema per file,
+  parsed at the entry point of a public service method.
+- `errors/` — the domain-error hierarchy (`AppError` + `ValidationError`/
+  `UnauthorizedError`/`ForbiddenError`/`NotFoundError`/`ConflictError`
+  carrying `code`/`message`), the `error-codes.ts`/`error-messages.ts`
+  contract tables, the `parseOrThrow` Zod bridge and the global
+  `HttpExceptionFilter` (registered via `APP_FILTER` in `AppModule`).
 
 Dependency rule: **crud → domain is forbidden; domain → crud is allowed**.
 The couplings that violated the rule are resolved this way: business
@@ -46,6 +58,24 @@ generated SDK stay untouched), and the fire-and-forget webhook sync of the
 bots crud controller goes through the `BotWebhookSyncPort` interface in
 `src/interfaces/` (implementation: domain `TelegramWebhookService`, bound in
 `AppModule` via `useExisting`).
+
+## Validation & error conventions
+
+- **Validation** goes through a Zod schema in `schemas/`
+  (`parseOrThrow(schema, value, ERROR_CODES.X)` at the top of a public
+  service method) — no hand-rolled `normalize*` copies; DTO-mapper
+  schemas build DTOs from rows via `transform`. See
+  [`.agents/skills/zod-validation/SKILL.md`](../.agents/skills/zod-validation/SKILL.md).
+- **Errors** are domain errors: `new NotFoundError(ERROR_CODES.X,
+ERROR_MESSAGES.X)` — codes and verbatim texts live in the shared
+  `errors/` tables, and the global `HttpExceptionFilter` maps the error
+  kind to 400/401/403/404/409. Nest HTTP exceptions are reserved for
+  controllers and guards. See
+  [`.agents/skills/domain-errors/SKILL.md`](../.agents/skills/domain-errors/SKILL.md).
+- **Shared code** (limits, regexes, busy-status lists) lives in
+  `constants/<domain>.constants.ts`; shared types live in the zone's
+  interfaces folder. See
+  [`.agents/skills/shared-code-placement/SKILL.md`](../.agents/skills/shared-code-placement/SKILL.md).
 
 ## Web Chat with Mock Bot
 
@@ -113,7 +143,7 @@ Reactions to user chat messages live in pluggable services
 
 `kind` is `TEXT` for a typed message and `BUTTON` for a pressed button (its `callbackData` arrives as `content`).
 
-When a user sends a chat message or presses a button, `ChatService` hands it to the plugin dispatcher (`BotPluginsService`): the first plugin whose `canHandle` matches produces the reply, which is persisted as a `BOT` message and delivered over the chat SSE stream like any other bot reply. A reply object may set `editLast: true`: the dispatcher then rewrites the conversation's latest `BOT` message in place (new text + buttons snapshot) instead of appending a row — falling back to a new message when there is nothing to update — and the chat DTOs / SSE events flag such updates with `edited: true` plus the updated row's `messageId`. Buttons of a reply are validated with the same rules as operator keyboards (`validateButtons` / `normalizeButtons`) and stored as an immutable snapshot on the message row; an invalid reply is logged and sends nothing. A plugin failure never fails the user's own message; plugin order in `AppModule` is the dispatch priority.
+When a user sends a chat message or presses a button, `ChatService` hands it to the plugin dispatcher (`BotPluginsService`): the first plugin whose `canHandle` matches produces the reply, which is persisted as a `BOT` message and delivered over the chat SSE stream like any other bot reply. A reply object may set `editLast: true`: the dispatcher then rewrites the conversation's latest `BOT` message in place (new text + buttons snapshot) instead of appending a row — falling back to a new message when there is nothing to update — and the chat DTOs / SSE events flag such updates with `edited: true` plus the updated row's `messageId`. Buttons of a reply are validated with the same `buttonsSchema` as operator keyboards (the dispatcher runs `parseOrThrow(buttonsSchema, ...)` on the plugin reply) and stored as an immutable snapshot on the message row; an invalid reply is logged and sends nothing. A plugin failure never fails the user's own message; plugin order in `AppModule` is the dispatch priority.
 
 Built-in plugins:
 
@@ -125,10 +155,7 @@ The user time zone is stored on the `User` row (`timezone`, nullable). The front
 
 The active language is stored on the same row (`language`, enum `en`/`ru`, default `en` — existing rows got it from the migration default). It is returned by `GET /auth/me`, `POST /auth/login` and `POST /auth/register` and can be updated either via `PATCH /api/v1/auth/me` or by pressing a language button in the `SettingsPlugin` chat screen.
 
-To add a new plugin: create a class implementing `BotPlugin` in
-`backend/src/domain/plugins/`, register it as a plain provider in `AppModule`
-and add it to the `inject` list of the `BOT_PLUGINS` factory (order =
-priority), and cover its behavior with unit tests next to the file.
+To add a new plugin: create a folder `backend/src/domain/plugins/<name>/` holding the class implementing `BotPlugin` (+ its unit spec; a service used only by this plugin lives in the same folder), register it as a plain provider in `AppModule` and add it to the `inject` list of the `BOT_PLUGINS` factory (order = priority), and cover its behavior with unit tests next to the file.
 
 ### Reliable delivery across restarts
 
@@ -161,7 +188,7 @@ model Message {
 
 `buttons` is a **snapshot**, not a live reference to a preset — deleting or editing a preset does not rewrite the buttons on messages that were already sent. `Message.buttons` is serialised as `KeyboardButtonDto[]` (`{ title, callbackData }`) or `null` when the message has no keyboard.
 
-Validation lives in `backend/src/utils/keyboard-buttons.ts` (`validateButtons`, `toButtons`, `MAX_BUTTONS = 12`, `MAX_TITLE_LENGTH = 64`, `MAX_CALLBACK_LENGTH = 256`). The same limits are enforced in the DTOs via `class-validator` (`maxLength`) and by `MockBotService.replyAsBot`, `ButtonPresetsService`, and `ChatService.submitButtonCallback`.
+Validation goes through the Zod schema in `backend/src/schemas/buttons.schema.ts`: limits `MAX_BUTTONS = 12` and `MAX_TITLE_LENGTH = 64` come from `backend/src/constants/buttons.constants.ts`, the per-button callback length `MAX_CALLBACK_LENGTH = 256` from `constants/chat.constants.ts`. Every producer parses through the same schema — `MockBotService.replyAsBot`, `ButtonPresetsService` and the plugin dispatcher run `parseOrThrow(buttonsSchema, ...)`; a pressed button's `callbackData` is validated by `parseOrThrow(callbackDataSchema, ...)` in `ChatService.submitButtonCallback` (`CHAT_CALLBACK_EMPTY` / `CHAT_CALLBACK_TOO_LONG`). The `maxLength` hints on the DTOs are Swagger-only and enforce nothing.
 
 ### Operator reply
 

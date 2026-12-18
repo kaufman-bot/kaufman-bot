@@ -1,21 +1,13 @@
-import { BadRequestException } from '@nestjs/common';
 import { TAXI_CAR_BUSY_STATUSES } from '../../constants/taxi.constants.js';
-import type {
-  TaxiCar,
-  TaxiDriver,
-  TaxiExtraService,
-} from '../../generated/prisma/client.js';
+import { ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 
 /** Prisma include shared by the driver and car services (nested cars). */
 export const driverInclude = {
   cars: { include: { features: true } },
 } as const;
-
-/** Driver row with the nested cars (and their features) included. */
-export type TaxiDriverWithCars = TaxiDriver & {
-  cars: (TaxiCar & { features: TaxiExtraService[] })[];
-};
 
 /**
  * Occupancy criterion shared with `TaxiCarAssignmentService` (design D11):
@@ -36,8 +28,9 @@ export async function ensureCarsNotBusy(
     },
   });
   if (busy > 0) {
-    throw new BadRequestException(
-      'Car is busy with an active taxi order and cannot be deleted',
+    throw new ValidationError(
+      ERROR_CODES.TAXI_CAR_BUSY,
+      ERROR_MESSAGES.TAXI_CAR_BUSY,
     );
   }
 }

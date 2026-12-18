@@ -5,7 +5,7 @@ import { Subscription } from 'rxjs';
 import { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
 import type { TelegramSender } from '../../interfaces/telegram-sender.interface.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import type { ChatEvent } from './chat-events.service.js';
+import type { ChatEvent } from '../interfaces/chat-event.interface.js';
 import { ChatEventsService } from './chat-events.service.js';
 import { ChatService } from './chat.service.js';
 import { TelegramBindingService } from './telegram-binding.service.js';

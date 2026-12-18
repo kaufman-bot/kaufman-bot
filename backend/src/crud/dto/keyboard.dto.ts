@@ -6,9 +6,9 @@ import { ApiProperty } from '@nestjs/swagger';
  * payload that the server receives when the user presses the button
  * (mirrors Telegram's `InlineKeyboardButton.text` / `callback_data`).
  *
- * Liveness rules (length limits, non-empty) are enforced in the services
- * through `validateButtons`; the `maxLength` Swagger hints here are only
- * for SDK consumers and Swagger UI.
+ * Liveness rules (length limits, non-empty) are enforced by the
+ * `buttonsSchema` schema (`src/schemas/buttons.schema.ts`); the
+ * `maxLength` Swagger hints here are only for SDK consumers and Swagger UI.
  */
 export class KeyboardButtonDto {
   @ApiProperty({

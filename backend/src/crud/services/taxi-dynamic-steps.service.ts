@@ -1,4 +1,7 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { ConflictError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import type {
   TaxiDynamicOption,
   TaxiDynamicStep,
@@ -108,8 +111,9 @@ export class TaxiDynamicStepsService extends CrudService<
     row: TaxiDynamicStepWithOptions,
   ): Promise<void> {
     if (row.systemKey) {
-      throw new ConflictException(
-        `System step "${row.title}" cannot be deleted`,
+      throw new ConflictError(
+        ERROR_CODES.TAXI_STEP_SYSTEM,
+        ERROR_MESSAGES.TAXI_STEP_SYSTEM(row.title),
       );
     }
   }

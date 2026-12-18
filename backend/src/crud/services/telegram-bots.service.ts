@@ -1,23 +1,26 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { NotFoundError, ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
+import {
+  botNameErrorCode,
+  botNameSchema,
+} from '../../schemas/bot-name.schema.js';
+import { botSettingsSchema } from '../../schemas/bot-settings.schema.js';
+import {
+  botTokenErrorCode,
+  botTokenSchema,
+} from '../../schemas/bot-token.schema.js';
+import { botUsernameSchema } from '../../schemas/bot-username.schema.js';
 import { requireBoolean } from '../crud.service.js';
 import {
   CreateTelegramBotRequestDto,
   TelegramBotDto,
   UpdateTelegramBotRequestDto,
 } from '../dto/telegram-bots.dto.js';
-
-/** Maximum length of a bot display name. */
-const MAX_NAME_LENGTH = 128;
-/** Maximum length of a Bot API token. */
-const MAX_TOKEN_LENGTH = 256;
-/** Maximum length of a Telegram username. */
-const MAX_USERNAME_LENGTH = 64;
 
 /** Row shape Prisma returns for `telegram_bots`. */
 type TelegramBotRow = {
@@ -49,18 +52,36 @@ export class TelegramBotsService {
     ownerId: string,
     dto: CreateTelegramBotRequestDto,
   ): Promise<TelegramBotDto> {
-    const name = this.normalizeName(dto.name);
-    const botToken = this.normalizeToken(dto.botToken);
-    const botUsername = this.normalizeUsername(dto.botUsername);
+    const name = parseOrThrow(botNameSchema, dto.name, botNameErrorCode);
+    const botToken = parseOrThrow(
+      botTokenSchema,
+      dto.botToken,
+      botTokenErrorCode,
+    );
+    const botUsername = parseOrThrow(
+      botUsernameSchema,
+      dto.botUsername,
+      ERROR_CODES.TELEGRAM_BOT_USERNAME_TOO_LONG,
+    );
 
     const row = await this.prisma.telegramBot.create({
       data: {
         ownerId,
         name,
         botToken,
-        ...(botUsername !== undefined ? { botUsername } : {}),
+        ...(botUsername !== undefined && botUsername !== null
+          ? { botUsername }
+          : {}),
         ...(dto.settings !== undefined
-          ? { settings: this.toSettingsInput(dto.settings) }
+          ? {
+              settings: this.toSettingsInput(
+                parseOrThrow(
+                  botSettingsSchema,
+                  dto.settings,
+                  ERROR_CODES.TELEGRAM_BOT_SETTINGS_INVALID,
+                ),
+              ),
+            }
           : {}),
         isActive: dto.isActive === false ? false : true,
       },
@@ -84,7 +105,10 @@ export class TelegramBotsService {
       where: { id, ownerId },
     });
     if (!row) {
-      throw new NotFoundException('Telegram bot not found');
+      throw new NotFoundError(
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+      );
     }
     return this.toDto(row);
   }
@@ -108,27 +132,39 @@ export class TelegramBotsService {
     } = {};
 
     if (dto.name !== undefined) {
-      data.name = this.normalizeName(dto.name);
+      data.name = parseOrThrow(botNameSchema, dto.name, botNameErrorCode);
     }
     if (dto.botToken !== undefined) {
-      data.botToken = this.normalizeToken(dto.botToken);
+      data.botToken = parseOrThrow(
+        botTokenSchema,
+        dto.botToken,
+        botTokenErrorCode,
+      );
     }
     if (dto.botUsername !== undefined) {
-      data.botUsername =
-        dto.botUsername === null
-          ? null
-          : this.normalizeUsername(dto.botUsername);
+      data.botUsername = parseOrThrow(
+        botUsernameSchema,
+        dto.botUsername,
+        ERROR_CODES.TELEGRAM_BOT_USERNAME_TOO_LONG,
+      );
     }
     if (dto.settings !== undefined) {
-      data.settings = this.toSettingsInput(dto.settings);
+      data.settings = this.toSettingsInput(
+        parseOrThrow(
+          botSettingsSchema,
+          dto.settings,
+          ERROR_CODES.TELEGRAM_BOT_SETTINGS_INVALID,
+        ),
+      );
     }
     if (dto.isActive !== undefined) {
       data.isActive = requireBoolean(dto.isActive, 'isActive');
     }
 
     if (Object.keys(data).length === 0) {
-      throw new BadRequestException(
-        'Update requires at least one of name, botToken, botUsername, settings, isActive',
+      throw new ValidationError(
+        ERROR_CODES.TELEGRAM_BOT_UPDATE_EMPTY,
+        ERROR_MESSAGES.TELEGRAM_BOT_UPDATE_EMPTY,
       );
     }
 
@@ -137,14 +173,20 @@ export class TelegramBotsService {
       data,
     });
     if (updated.count === 0) {
-      throw new NotFoundException('Telegram bot not found');
+      throw new NotFoundError(
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+      );
     }
 
     const row = await this.prisma.telegramBot.findFirst({
       where: { id, ownerId },
     });
     if (!row) {
-      throw new NotFoundException('Telegram bot not found');
+      throw new NotFoundError(
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+      );
     }
     return this.toDto(row);
   }
@@ -160,7 +202,10 @@ export class TelegramBotsService {
       select: { botToken: true },
     });
     if (!row) {
-      throw new NotFoundException('Telegram bot not found');
+      throw new NotFoundError(
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+      );
     }
     await this.prisma.telegramBot.delete({ where: { id } });
     return { botToken: row.botToken };
@@ -181,58 +226,11 @@ export class TelegramBotsService {
     });
   }
 
-  private normalizeName(raw: string | undefined): string {
-    const trimmed = typeof raw === 'string' ? raw.trim() : '';
-    if (!trimmed) {
-      throw new BadRequestException('Bot name cannot be empty');
-    }
-    if (trimmed.length > MAX_NAME_LENGTH) {
-      throw new BadRequestException(
-        `Bot name exceeds ${MAX_NAME_LENGTH} characters`,
-      );
-    }
-    return trimmed;
-  }
-
-  private normalizeToken(raw: string | undefined): string {
-    const trimmed = typeof raw === 'string' ? raw.trim() : '';
-    if (!trimmed) {
-      throw new BadRequestException('Bot token cannot be empty');
-    }
-    if (trimmed.length > MAX_TOKEN_LENGTH) {
-      throw new BadRequestException(
-        `Bot token exceeds ${MAX_TOKEN_LENGTH} characters`,
-      );
-    }
-    return trimmed;
-  }
-
-  private normalizeUsername(
-    raw: string | undefined | null,
-  ): string | undefined {
-    if (raw === undefined || raw === null) {
-      return undefined;
-    }
-    const trimmed = raw.trim().replace(/^@/, '');
-    if (!trimmed) {
-      return undefined;
-    }
-    if (trimmed.length > MAX_USERNAME_LENGTH) {
-      throw new BadRequestException(
-        `Bot username exceeds ${MAX_USERNAME_LENGTH} characters`,
-      );
-    }
-    return trimmed;
-  }
-
   private toSettingsInput(
-    value: Record<string, unknown> | null | undefined,
+    value: Record<string, unknown> | null,
   ): Prisma.NullableJsonNullValueInput | Prisma.InputJsonValue {
     if (value === null) {
       return Prisma.DbNull;
-    }
-    if (typeof value !== 'object' || Array.isArray(value)) {
-      throw new BadRequestException('settings must be a JSON object or null');
     }
     return value as unknown as Prisma.InputJsonValue;
   }

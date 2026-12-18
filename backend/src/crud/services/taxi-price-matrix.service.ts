@@ -1,20 +1,22 @@
-import {
-  BadRequestException,
-  Injectable,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
+import { NotFoundError, ValidationError } from '../../errors/app-error.js';
+import { ERROR_CODES } from '../../errors/error-codes.js';
+import { ERROR_MESSAGES } from '../../errors/error-messages.js';
+import { parseOrThrow } from '../../errors/zod-parse.js';
+import { PrismaService } from '../../prisma/prisma.service.js';
+import { nonNegativeIntSchema } from '../../schemas/non-negative-int.schema.js';
 import {
   SetPairPriceRequestDto,
   TaxiPriceMatrixDto,
 } from '../dto/taxi-price-matrix.dto.js';
-import { PrismaService } from '../../prisma/prisma.service.js';
 
 /** Shared validation: a pair price is a non-negative integer ruble amount. */
 export function requirePrice(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-    throw new BadRequestException('price must be a non-negative integer');
-  }
-  return value;
+  return parseOrThrow(
+    nonNegativeIntSchema('price'),
+    value,
+    ERROR_CODES.TAXI_PRICE_NON_NEGATIVE,
+  );
 }
 
 /**
@@ -24,8 +26,9 @@ export function requirePrice(value: unknown): number {
  */
 export function normalizePair(a: string, b: string): [string, string] {
   if (a === b) {
-    throw new BadRequestException(
-      'fromCityId and toCityId must be different cities',
+    throw new ValidationError(
+      ERROR_CODES.TAXI_PRICE_CITIES_SAME,
+      ERROR_MESSAGES.TAXI_PRICE_CITIES_SAME,
     );
   }
   return a < b ? [a, b] : [b, a];
@@ -106,7 +109,10 @@ export class TaxiPriceMatrixService {
       where: { id: { in: [a, b] } },
     });
     if (cities.length !== 2) {
-      throw new NotFoundException('City not found');
+      throw new NotFoundError(
+        ERROR_CODES.TAXI_CITY_NOT_FOUND,
+        ERROR_MESSAGES.TAXI_CITY_NOT_FOUND,
+      );
     }
   }
 }

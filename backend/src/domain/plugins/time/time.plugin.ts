@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { BotPlugin, BotPluginContext } from './bot-plugin.interface.js';
+import { BotPlugin, BotPluginContext } from '../bot-plugin.interface.js';
 
 /** Date formatter producing YYYY-MM-DD in the requested time zone. */
 const dateFormatter = (timeZone: string) =>
