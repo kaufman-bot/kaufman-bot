@@ -12,7 +12,7 @@
 | Frontend e2e  | Playwright         | `frontend/e2e/*.spec.ts`     | Реальный Chromium против прод/dev-стека |
 
 Актуальные счётчики на момент написания: backend unit **126/126**, backend
-e2e **104/104**, frontend Jest **90/90**.
+e2e **104/104**, frontend Jest **233/233**.
 
 ## 1. Backend unit — Vitest
 
@@ -184,6 +184,18 @@ npm run test:watch
 - `EventSource` мокается; для SSE-теста использовать `new Subject()` (не
   `of()`), иначе `of` эмитит синхронно **до** того, как компонент
   подпишется.
+- Фильтрованный прогон одного спека/теста: `@angular-builders/jest`
+  пробрасывает флаги jest CLI —
+  `npm test -- --test-path-pattern=<фрагмент пути> --test-name-pattern="<подстрока имени>"`
+  (~5 c вместо полного прогона). Голый `npx jest` для Angular-спеков не
+  работает («JIT compiler not available» — прогон идёт без линкера
+  Angular). Детали падений полного прогона —
+  `frontend/test-results/junit.xml` (текст падения в теле элемента
+  `<failure>`, `classname` стоит перед `name`).
+- `[disabled]` на поле с `ngModel` доезжает до DOM только после
+  микротаска — DOM-ассерты в компонентном тесте требуют `fakeAsync` +
+  `tick()`
+  ([`pitfalls.md#ngmodel-disabled-microtask`](pitfalls.md#ngmodel-disabled-microtask)).
 
 ## 4. Frontend e2e — Playwright
 

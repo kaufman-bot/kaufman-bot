@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import {
   AfterViewChecked,
   Component,
+  computed,
   effect,
   ElementRef,
   inject,
@@ -12,99 +13,181 @@ import {
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
+import { SessionService } from '../../session.service';
+import {
+  channelBadgeOf,
+  identityClassOf,
+  senderLabelOf,
+} from '../../utils/message-identity';
+import {
+  buildChatViewItems,
+  messagesForView,
+  type ChatViewId,
+} from './chat-views';
 import {
   ChatMessage,
   ChatService,
   ChatStreamEvent,
   KeyboardButton,
 } from './chat.service';
-import {
-  channelBadgeOf,
-  identityClassOf,
-  senderLabelOf,
-} from '../../utils/message-identity';
 
 @Component({
   selector: 'app-chat',
   standalone: true,
   imports: [CommonModule, FormsModule],
   template: `
-    <div class="chat-container">
-      <header class="chat-header">
-        <h1>Чат с ботом</h1>
-        <span class="status" [class.connected]="chatService.connected()">
-          {{ chatService.connected() ? 'Подключено' : 'Отключено' }}
-        </span>
-      </header>
+    <div class="chat-shell">
+      <aside class="chat-sidebar">
+        <ul class="view-list">
+          @for (item of viewItems(); track item.id) {
+            <li>
+              <button
+                type="button"
+                class="view-item"
+                [class.active]="item.id === selectedView()"
+                (click)="selectView(item.id)"
+              >
+                {{ item.label }}
+              </button>
+            </li>
+          }
+        </ul>
+      </aside>
 
-      <div class="messages" #messagesContainer>
-        @if (chatService.messages().length === 0) {
-          <p class="empty">Нет сообщений. Напишите боту!</p>
-        }
-        @for (msg of chatService.messages(); track msg.id) {
-          <div
-            class="message"
-            [ngClass]="identityClass(msg)"
-            [class.user]="msg.senderRole === 'USER'"
-            [class.bot]="msg.senderRole === 'BOT'"
+      <div class="chat-container">
+        <header class="chat-header">
+          <h1>Чат с ботом</h1>
+          <span class="status" [class.connected]="chatService.connected()">
+            {{ chatService.connected() ? 'Подключено' : 'Отключено' }}
+          </span>
+        </header>
+
+        <div class="messages" #messagesContainer>
+          @if (visibleMessages().length === 0) {
+            <p class="empty">{{ emptyStateText() }}</p>
+          }
+          @for (msg of visibleMessages(); track msg.id) {
+            <div
+              class="message"
+              [ngClass]="identityClass(msg)"
+              [class.user]="msg.senderRole === 'USER'"
+              [class.bot]="msg.senderRole === 'BOT'"
+            >
+              <span class="sender">{{ senderLabel(msg) }}</span>
+              @if (msg.replyTo; as quote) {
+                <div class="quote">
+                  <span class="quote-sender">{{
+                    quote.senderRole === 'USER' ? 'Пользователь' : 'Бот'
+                  }}</span>
+                  <span class="quote-content">{{ quote.content }}</span>
+                </div>
+              }
+              <span class="content">{{ msg.content }}</span>
+              @if (
+                msg.senderRole === 'BOT' && msg.buttons && msg.buttons.length
+              ) {
+                <div class="keyboard" role="group">
+                  @for (btn of msg.buttons; track btn.callbackData) {
+                    <button
+                      type="button"
+                      class="keyboard-button"
+                      (click)="onButtonPress(btn)"
+                    >
+                      {{ btn.title }}
+                    </button>
+                  }
+                </div>
+              }
+              @if (channelBadge(msg); as badge) {
+                <span class="channel-badge">{{ badge }}</span>
+              }
+              <span class="time">{{ formatTime(msg.createdAt) }}</span>
+            </div>
+          }
+        </div>
+
+        <form class="input-form" (ngSubmit)="onSend()">
+          <input
+            type="text"
+            [(ngModel)]="inputText"
+            name="message"
+            placeholder="Введите сообщение..."
+            [disabled]="sending() || isTelegramViewSelected()"
+            autocomplete="off"
+          />
+          <button
+            type="submit"
+            [disabled]="
+              sending() || isTelegramViewSelected() || !inputText.trim()
+            "
           >
-            <span class="sender">{{ senderLabel(msg) }}</span>
-            @if (msg.replyTo; as quote) {
-              <div class="quote">
-                <span class="quote-sender">{{
-                  quote.senderRole === 'USER' ? 'Пользователь' : 'Бот'
-                }}</span>
-                <span class="quote-content">{{ quote.content }}</span>
-              </div>
-            }
-            <span class="content">{{ msg.content }}</span>
-            @if (
-              msg.senderRole === 'BOT' && msg.buttons && msg.buttons.length
-            ) {
-              <div class="keyboard" role="group">
-                @for (btn of msg.buttons; track btn.callbackData) {
-                  <button
-                    type="button"
-                    class="keyboard-button"
-                    (click)="onButtonPress(btn)"
-                  >
-                    {{ btn.title }}
-                  </button>
-                }
-              </div>
-            }
-            @if (channelBadge(msg); as badge) {
-              <span class="channel-badge">{{ badge }}</span>
-            }
-            <span class="time">{{ formatTime(msg.createdAt) }}</span>
-          </div>
+            {{ sending() ? 'Отправка...' : 'Отправить' }}
+          </button>
+        </form>
+        @if (isTelegramViewSelected()) {
+          <p class="input-hint">
+            Эта переписка пополняется из Telegram — напишите боту в Telegram.
+          </p>
         }
       </div>
-
-      <form class="input-form" (ngSubmit)="onSend()">
-        <input
-          type="text"
-          [(ngModel)]="inputText"
-          name="message"
-          placeholder="Введите сообщение..."
-          [disabled]="sending()"
-          autocomplete="off"
-        />
-        <button type="submit" [disabled]="sending() || !inputText.trim()">
-          {{ sending() ? 'Отправка...' : 'Отправить' }}
-        </button>
-      </form>
     </div>
   `,
   styles: [
     `
+      .chat-shell {
+        display: flex;
+        gap: 1rem;
+        height: calc(100vh - 120px);
+        max-width: 1000px;
+        margin: 0 auto;
+        padding: 1rem;
+      }
+      .chat-sidebar {
+        flex-shrink: 0;
+        width: 230px;
+        overflow-y: auto;
+        border-right: 1px solid #ddd;
+        padding-right: 1rem;
+      }
+      .view-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+      .view-item {
+        display: block;
+        width: 100%;
+        padding: 0.5rem 0.75rem;
+        background: none;
+        color: #333;
+        border: none;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 0.95rem;
+        text-align: left;
+      }
+      .view-item:hover {
+        background: #f0f0f0;
+      }
+      .view-item.active {
+        background: #1976d2;
+        color: white;
+      }
       .chat-container {
         display: flex;
         flex-direction: column;
-        height: calc(100vh - 120px);
-        max-width: 800px;
-        margin: 0 auto;
+        flex: 1;
+        min-width: 0;
+        height: 100%;
         padding: 1rem;
+      }
+      .input-hint {
+        margin: 0.5rem 0 0;
+        font-size: 0.85rem;
+        color: #999;
       }
       .chat-header {
         display: flex;
@@ -243,9 +326,30 @@ import {
 })
 export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
   chatService = inject(ChatService);
+  private readonly session = inject(SessionService);
 
   inputText = '';
   sending = signal(false);
+
+  /** Selected conversation view in the sidebar (the whole dialog first). */
+  readonly selectedView = signal<ChatViewId>('all');
+  readonly viewItems = computed(() =>
+    buildChatViewItems(
+      this.chatService.messages(),
+      this.session.profile()?.user.telegramBotName,
+    ),
+  );
+  readonly visibleMessages = computed(() =>
+    messagesForView(this.chatService.messages(), this.selectedView()),
+  );
+  readonly isTelegramViewSelected = computed(() =>
+    this.selectedView().startsWith('telegram:'),
+  );
+  readonly emptyStateText = computed(() =>
+    this.selectedView() === 'all'
+      ? 'Нет сообщений. Напишите боту!'
+      : 'В этой переписке пока нет сообщений.',
+  );
 
   messagesContainer =
     viewChild<ElementRef<HTMLDivElement>>('messagesContainer');
@@ -287,7 +391,9 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
 
   onSend(): void {
     const content = this.inputText.trim();
-    if (!content || this.sending()) return;
+    // Telegram views are read-only in the web UI: a send from here would be
+    // recorded with channel=WEB and land in the wrong thread (design D6).
+    if (!content || this.sending() || this.isTelegramViewSelected()) return;
 
     this.sending.set(true);
     this.chatService.sendMessage(content).subscribe({
@@ -307,6 +413,13 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
         this.sending.set(false);
       },
     });
+  }
+
+  /** Switches the sidebar view; the message list follows via signals. */
+  selectView(id: ChatViewId): void {
+    if (this.selectedView() === id) return;
+    this.selectedView.set(id);
+    this.shouldScroll = true;
   }
 
   formatTime(isoString: string): string {

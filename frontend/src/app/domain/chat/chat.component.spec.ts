@@ -9,14 +9,17 @@ import {
   TestBed,
   tick,
 } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { of, Subject } from 'rxjs';
-import { ChatMessage, ChatService, ChatStreamEvent } from './chat.service';
+import { AuthProfile, SessionService } from '../../session.service';
 import { ChatComponent } from './chat.component';
+import { ChatMessage, ChatService, ChatStreamEvent } from './chat.service';
 
 describe('ChatComponent', () => {
   let component: ChatComponent;
   let fixture: ComponentFixture<ChatComponent>;
   let chatService: ChatService;
+  let session: SessionService;
   let httpMock: HttpTestingController;
 
   const mockMessages: ChatMessage[] = [
@@ -53,12 +56,18 @@ describe('ChatComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [ChatComponent],
-      providers: [ChatService, provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        ChatService,
+        provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+      ],
     });
 
     fixture = TestBed.createComponent(ChatComponent);
     component = fixture.componentInstance;
     chatService = TestBed.inject(ChatService);
+    session = TestBed.inject(SessionService);
     httpMock = TestBed.inject(HttpTestingController);
   });
 
@@ -72,6 +81,7 @@ describe('ChatComponent', () => {
     }
     httpMock.verify();
     chatService.disconnectStream();
+    localStorage.removeItem('kaufman_bot_api_key');
   });
 
   it('should create', () => {
@@ -765,6 +775,413 @@ describe('ChatComponent', () => {
       expect(
         compiled.querySelector('.channel-badge')?.textContent?.trim(),
       ).toBe('доставлено в Telegram');
+    }));
+  });
+
+  describe('views sidebar', () => {
+    const dialogMessage = (overrides: Partial<ChatMessage>): ChatMessage => ({
+      id: 'x',
+      conversationId: 'conv1',
+      senderRole: 'USER',
+      content: 'text',
+      buttons: null,
+      channel: null,
+      botName: null,
+      operatorEmail: null,
+      replyTo: null,
+      deliveredTo: [],
+      readAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      ...overrides,
+    });
+
+    const botDialog: ChatMessage[] = [
+      dialogMessage({
+        id: 'w-1',
+        content: 'Web question',
+        channel: 'WEB',
+        deliveredTo: ['WEB'],
+      }),
+      dialogMessage({
+        id: 't-1',
+        content: 'Telegram question',
+        channel: 'TELEGRAM',
+        botName: 'Support Bot',
+        deliveredTo: ['TELEGRAM'],
+        createdAt: '2026-01-01T00:01:00Z',
+      }),
+      dialogMessage({
+        id: 't-2',
+        senderRole: 'BOT',
+        content: 'Telegram reply',
+        channel: 'TELEGRAM',
+        botName: 'Support Bot',
+        deliveredTo: ['WEB', 'TELEGRAM'],
+        createdAt: '2026-01-01T00:02:00Z',
+      }),
+    ];
+
+    const profileOf = (telegramBotName: string | null): AuthProfile => ({
+      user: {
+        id: 'u-1',
+        email: 'user@example.com',
+        role: 'USER',
+        isActive: true,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        telegramBotId: telegramBotName ? 'bot-1' : null,
+        telegramBotName,
+      },
+      apiKey: {
+        id: 'k-1',
+        name: 'default',
+        key: 'masked-key',
+        isActive: true,
+        expiresAt: null,
+      },
+    });
+
+    const renderHistory = (messages: ChatMessage[]): void => {
+      fixture.detectChanges();
+      httpMock.expectOne('/api/v1/chat/messages').flush(messages);
+    };
+
+    /** Logs the session in with the given assigned bot (sync flush). */
+    const loginAs = (telegramBotName: string | null): void => {
+      session.login('key-1').subscribe();
+      const req = httpMock.expectOne('/api/v1/auth/login');
+      req.flush(profileOf(telegramBotName));
+    };
+
+    const viewItems = (): HTMLButtonElement[] =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('.view-item'),
+      ) as HTMLButtonElement[];
+
+    const messageCount = (): number =>
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.message')
+        .length;
+
+    it('lists the whole dialog, the mock bot and every Telegram bot seen', () => {
+      renderHistory(botDialog);
+      loginAs('Sales Bot');
+      fixture.detectChanges();
+
+      const items = viewItems();
+      expect(items.length).toBe(4);
+      expect(component.viewItems().map((item) => item.id)).toEqual([
+        'all',
+        'web',
+        'telegram:Support Bot',
+        'telegram:Sales Bot',
+      ]);
+      expect(items[0].classList.contains('active')).toBe(true);
+      expect(items[1].textContent?.trim()).toBe('Мок-сервер бот');
+    });
+
+    it('shows only the selected bot conversation after choosing its item', () => {
+      renderHistory(botDialog);
+      fixture.detectChanges();
+
+      const items = viewItems();
+      items[2].click();
+      fixture.detectChanges();
+
+      let messages = (fixture.nativeElement as HTMLElement).querySelectorAll(
+        '.message',
+      );
+      expect(messages.length).toBe(2);
+      expect(messages[0].textContent).toContain('Telegram question');
+
+      items[1].click();
+      fixture.detectChanges();
+      messages = (fixture.nativeElement as HTMLElement).querySelectorAll(
+        '.message',
+      );
+      expect(messages.length).toBe(1);
+      expect(messages[0].textContent).toContain('Web question');
+    });
+
+    it('highlights the active sidebar item after switching views', () => {
+      renderHistory(botDialog);
+      fixture.detectChanges();
+
+      const items = viewItems();
+      expect(items[0].classList.contains('active')).toBe(true);
+
+      items[1].click();
+      fixture.detectChanges();
+      expect(items[0].classList.contains('active')).toBe(false);
+      expect(items[1].classList.contains('active')).toBe(true);
+    });
+
+    it('disables sending in a Telegram view and shows the hint', fakeAsync(() => {
+      renderHistory(botDialog);
+      fixture.detectChanges();
+
+      viewItems()[2].click();
+      fixture.detectChanges();
+      expect(component.isTelegramViewSelected()).toBe(true);
+      // NgModel applies the [disabled] binding through control.disable() on a
+      // microtask — tick() lets it reach the native input before the asserts.
+      tick();
+
+      const compiled = fixture.nativeElement as HTMLElement;
+      const input =
+        compiled.querySelector<HTMLInputElement>('.input-form input');
+      const submit = compiled.querySelector<HTMLButtonElement>(
+        '.input-form button[type="submit"]',
+      );
+      expect(input?.disabled).toBe(true);
+      expect(submit?.disabled).toBe(true);
+      expect(compiled.querySelector('.input-hint')).toBeTruthy();
+
+      component.inputText = 'From web UI';
+      component.onSend();
+      httpMock.expectNone('/api/v1/chat/messages');
+    }));
+
+    it('keeps sending enabled in the whole-dialog and mock-bot views', () => {
+      renderHistory(botDialog);
+      fixture.detectChanges();
+
+      const compiled = fixture.nativeElement as HTMLElement;
+      const input =
+        compiled.querySelector<HTMLInputElement>('.input-form input');
+      const submit = compiled.querySelector<HTMLButtonElement>(
+        '.input-form button[type="submit"]',
+      );
+      component.inputText = 'Mock bot message';
+      fixture.detectChanges();
+      expect(input?.disabled).toBe(false);
+      expect(submit?.disabled).toBe(false);
+      expect(compiled.querySelector('.input-hint')).toBeNull();
+
+      viewItems()[1].click();
+      fixture.detectChanges();
+      expect(input?.disabled).toBe(false);
+      expect(component.isTelegramViewSelected()).toBe(false);
+
+      component.onSend();
+      const sendReq = httpMock.expectOne('/api/v1/chat/messages');
+      expect(sendReq.request.method).toBe('POST');
+      const sent = dialogMessage({
+        id: 'w-2',
+        content: 'Mock bot message',
+        channel: 'WEB',
+        deliveredTo: ['WEB'],
+      });
+      sendReq.flush(sent, { status: 201, statusText: 'Created' });
+    });
+
+    it('appends the profile assigned bot even without a conversation', () => {
+      renderHistory([]);
+      loginAs('Assigned Bot');
+      fixture.detectChanges();
+
+      expect(component.viewItems().map((item) => item.id)).toEqual([
+        'all',
+        'web',
+        'telegram:Assigned Bot',
+      ]);
+      expect(viewItems().length).toBe(3);
+    });
+
+    it('does not duplicate the assigned bot already present in history', () => {
+      renderHistory(botDialog);
+      loginAs('Support Bot');
+      fixture.detectChanges();
+
+      expect(component.viewItems().map((item) => item.id)).toEqual([
+        'all',
+        'web',
+        'telegram:Support Bot',
+      ]);
+    });
+
+    it('shows the empty state of the selected view with no messages in it', () => {
+      renderHistory(botDialog);
+      fixture.detectChanges();
+
+      viewItems()[2].click();
+      fixture.detectChanges();
+      // The Support Bot view has messages — no empty state there.
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector('.empty'),
+      ).toBeNull();
+
+      component.selectView('telegram:Other Bot');
+      fixture.detectChanges();
+      const empty = (fixture.nativeElement as HTMLElement).querySelector(
+        '.empty',
+      );
+      expect(empty?.textContent).toContain('пока нет сообщений');
+    });
+  });
+
+  describe('views live updates', () => {
+    const dialogMessage = (overrides: Partial<ChatMessage>): ChatMessage => ({
+      id: 'x',
+      conversationId: 'conv1',
+      senderRole: 'USER',
+      content: 'text',
+      buttons: null,
+      channel: null,
+      botName: null,
+      operatorEmail: null,
+      replyTo: null,
+      deliveredTo: [],
+      readAt: null,
+      createdAt: '2026-01-01T00:00:00Z',
+      ...overrides,
+    });
+
+    const botDialog: ChatMessage[] = [
+      dialogMessage({
+        id: 'w-1',
+        content: 'Web question',
+        channel: 'WEB',
+        deliveredTo: ['WEB'],
+      }),
+      dialogMessage({
+        id: 't-1',
+        content: 'Telegram question',
+        channel: 'TELEGRAM',
+        botName: 'Support Bot',
+        deliveredTo: ['TELEGRAM'],
+        createdAt: '2026-01-01T00:01:00Z',
+      }),
+      dialogMessage({
+        id: 't-2',
+        senderRole: 'BOT',
+        content: 'Telegram reply',
+        channel: 'TELEGRAM',
+        botName: 'Support Bot',
+        deliveredTo: ['WEB', 'TELEGRAM'],
+        createdAt: '2026-01-01T00:02:00Z',
+      }),
+    ];
+
+    const sseEvent = (
+      overrides: Partial<ChatStreamEvent> = {},
+    ): ChatStreamEvent => ({
+      messageId: 'sse-1',
+      conversationId: 'conv1',
+      senderRole: 'BOT',
+      content: 'Live reply',
+      channel: 'TELEGRAM',
+      botName: 'Support Bot',
+      operatorEmail: null,
+      createdAt: '2026-01-01T00:09:00Z',
+      ...overrides,
+    });
+
+    /** Renders with the given history and a controllable SSE stream. */
+    const renderWithStream = (
+      messages: ChatMessage[],
+    ): Subject<ChatStreamEvent> => {
+      const streamSubject = new Subject<ChatStreamEvent>();
+      jest
+        .spyOn(chatService, 'connectStream')
+        .mockReturnValue(streamSubject.asObservable());
+      fixture.detectChanges();
+      httpMock.expectOne('/api/v1/chat/messages').flush(messages);
+      tick();
+      fixture.detectChanges();
+      return streamSubject;
+    };
+
+    const viewItems = (): HTMLButtonElement[] =>
+      Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('.view-item'),
+      ) as HTMLButtonElement[];
+
+    const messageCount = (): number =>
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.message')
+        .length;
+
+    it('appends a live reply to the currently open bot view', fakeAsync(() => {
+      const stream = renderWithStream(botDialog);
+      viewItems()[2].click();
+      fixture.detectChanges();
+      expect(messageCount()).toBe(2);
+
+      stream.next(sseEvent());
+      tick();
+      fixture.detectChanges();
+
+      expect(chatService.messages().length).toBe(4);
+      expect(messageCount()).toBe(3);
+      const compiled = fixture.nativeElement as HTMLElement;
+      expect(
+        compiled.querySelectorAll('.message')[2].querySelector('.content')
+          ?.textContent,
+      ).toContain('Live reply');
+    }));
+
+    it('hides a live reply from another bot until its view is selected', fakeAsync(() => {
+      const stream = renderWithStream(botDialog);
+      viewItems()[2].click();
+      fixture.detectChanges();
+
+      stream.next(
+        sseEvent({ botName: 'Sales Bot', content: 'Sales live reply' }),
+      );
+      tick();
+      fixture.detectChanges();
+
+      // The message arrived but stays out of the open Support Bot view.
+      expect(chatService.messages().length).toBe(4);
+      expect(messageCount()).toBe(2);
+
+      component.selectView('telegram:Sales Bot');
+      fixture.detectChanges();
+      expect(messageCount()).toBe(1);
+    }));
+
+    it('rewrites an edited bubble in place inside the open view', fakeAsync(() => {
+      const stream = renderWithStream(botDialog);
+      viewItems()[2].click();
+      fixture.detectChanges();
+
+      stream.next(
+        sseEvent({
+          messageId: 't-2',
+          edited: true,
+          content: 'Rewritten reply',
+          buttons: [{ title: 'Ок', callbackData: 'ok:1' }],
+        }),
+      );
+      tick();
+      fixture.detectChanges();
+
+      expect(chatService.messages().length).toBe(3);
+      expect(messageCount()).toBe(2);
+      const compiled = fixture.nativeElement as HTMLElement;
+      const messages = compiled.querySelectorAll('.message');
+      expect(messages[1].querySelector('.content')?.textContent).toContain(
+        'Rewritten reply',
+      );
+    }));
+
+    it('keeps the whole-dialog view live across channels', fakeAsync(() => {
+      const stream = renderWithStream(botDialog);
+      expect(messageCount()).toBe(3);
+
+      stream.next(sseEvent({ content: 'Telegram live reply' }));
+      tick();
+      stream.next(
+        sseEvent({
+          messageId: 'sse-2',
+          channel: 'WEB',
+          botName: null,
+          content: 'Web live reply',
+        }),
+      );
+      tick();
+      fixture.detectChanges();
+
+      expect(chatService.messages().length).toBe(5);
+      expect(messageCount()).toBe(5);
     }));
   });
 });

@@ -1488,3 +1488,32 @@ EPIPE на остатке баннера).
 `TELEGRAM_WEBHOOK_BASE_URL` обязателен и туннель не поднимается. Побочный эффект
 общий для любого управления дочерним процессом из `nest start --watch`: осиротевший
 `tuna http` переживает рестарт и держит мёртвый хост (`pgrep -af "tuna http"`).
+
+<a id="ngmodel-disabled-microtask"></a>
+
+## NgModel откладывает `[disabled]` в микротаск — синхронные DOM-ассерты читают устаревшее состояние
+
+**Symptom.** Компонентный тест: поле с `ngModel` и биндингом
+`[disabled]="…"`; после `fixture.detectChanges()`
+`expect(input.disabled).toBe(true)` получает `false` (или наоборот), хотя
+`ng-reflect-is-disabled="true"` уже стоит, а компонентная логика (например
+`isTelegramViewSelected()`) возвращает правильное значение.
+
+**Root cause.** `NgModel` перехватывает биндинг `[disabled]` на себя
+(input-алиас `isDisabled` в `@angular/forms`) и откладывает
+`control.disable()/enable()` в **микротаск** (`resolvedPromise.then(…)`).
+Нативный атрибут обновляется только после микротаска через
+ControlValueAccessor (`setDisabledState`), поэтому синхронный ассерт видит
+устаревший DOM. Комбинация «`ng-reflect-*`-атрибут стоит, нативного
+атрибута нет» — маркер именно этой ловушки: директива биндинг съела, до
+DOM он ещё не доехал.
+
+**Fix / pattern.** Тест в `fakeAsync`: после `detectChanges()` —
+`tick()`, и только потом DOM-ассерты. Пример: «disables sending in a
+Telegram view…» в
+[`frontend/src/app/domain/chat/chat.component.spec.ts`](../frontend/src/app/domain/chat/chat.component.spec.ts)
+(change `add-chat-sidebar-bot-views`).
+
+**Boundary.** Template-driven формы (`ngModel`). Реактивные формы
+(`FormControl.disable()` вызван кодом) применяют состояние синхронно —
+`tick` не нужен.
