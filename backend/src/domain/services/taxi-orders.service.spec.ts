@@ -28,6 +28,14 @@ const orderRow = (over: Partial<Record<string, unknown>> = {}) => ({
   fromCityName: 'Москва',
   toCityName: 'Санкт-Петербург',
   departureSlotLabel: '12:00',
+  dynamicChoices: [
+    {
+      stepId: 'step-slot',
+      stepTitle: 'Время выезда',
+      optionId: 'slot-12',
+      optionLabel: '12:00',
+    },
+  ],
   serviceSnapshot: [{ id: 'svc-1', name: 'Детское кресло', surcharge: 300 }],
   carSnapshot: {
     driverName: 'Иван Петров',
@@ -81,6 +89,12 @@ describe('TaxiOrdersService', () => {
           fromCityName: 'Москва',
           toCityName: 'Санкт-Петербург',
           departureSlotLabel: '12:00',
+          dynamicChoices: [
+            expect.objectContaining({
+              stepTitle: 'Время выезда',
+              optionLabel: '12:00',
+            }),
+          ],
           passengerCount: 2,
           priceBase: 4900,
           priceTotal: 5200,
@@ -90,6 +104,16 @@ describe('TaxiOrdersService', () => {
           ],
         }),
       );
+    });
+
+    it('maps a missing or malformed dynamicChoices JSON to an empty list', async () => {
+      prisma.orderFindMany.mockResolvedValue([
+        orderRow({ dynamicChoices: null }),
+      ]);
+
+      const { orders } = await service.list();
+
+      expect(orders[0].dynamicChoices).toEqual([]);
     });
 
     it('applies an explicit status filter and rejects unknown values', async () => {

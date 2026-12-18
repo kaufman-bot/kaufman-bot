@@ -182,6 +182,7 @@ const STATUS_OPTIONS = (Object.keys(STATUS_LABELS) as TaxiOrderStatus[]).map(
           <th>Маршрут</th>
           <th>Слот</th>
           <th>Чел.</th>
+          <th>Ответы</th>
           <th>Услуги</th>
           <th>Цена, ₽</th>
           <th>Машина</th>
@@ -196,6 +197,7 @@ const STATUS_OPTIONS = (Object.keys(STATUS_LABELS) as TaxiOrderStatus[]).map(
             <td>{{ routeLabel(order) }}</td>
             <td>{{ order.departureSlotLabel ?? '—' }}</td>
             <td>{{ order.passengerCount ?? '—' }}</td>
+            <td>{{ answersLabel(order) }}</td>
             <td>{{ servicesLabel(order) }}</td>
             <td class="mono">{{ order.priceTotal ?? '—' }}</td>
             <td>{{ carLabel(order) }}</td>
@@ -214,7 +216,7 @@ const STATUS_OPTIONS = (Object.keys(STATUS_LABELS) as TaxiOrderStatus[]).map(
           </tr>
         } @empty {
           <tr>
-            <td colspan="9" class="empty">Заказы не найдены.</td>
+            <td colspan="10" class="empty">Заказы не найдены.</td>
           </tr>
         }
       </tbody>
@@ -272,6 +274,15 @@ export class TaxiOrdersComponent implements OnInit {
   /** Comma-joined snapshot names of the selected extra services. */
   servicesLabel(order: TaxiOrderDto): string {
     return order.services.map((service) => service.name).join(', ') || '—';
+  }
+
+  /** `Шаг: вариант` pairs of the dynamic wizard answers, or a dash. */
+  answersLabel(order: TaxiOrderDto): string {
+    return (
+      order.dynamicChoices
+        .map((choice) => `${choice.stepTitle}: ${choice.optionLabel}`)
+        .join('; ') || '—'
+    );
   }
 
   /** Human-readable assigned car: model (plate), driver — or a dash. */

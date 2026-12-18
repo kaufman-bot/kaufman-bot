@@ -6,10 +6,8 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaxiCarsService } from './taxi-cars.service.js';
 import { TaxiCitiesService } from './taxi-cities.service.js';
-import { TaxiDepartureSlotsService } from './taxi-departure-slots.service.js';
 import { TaxiDriversService } from './taxi-drivers.service.js';
 import { TaxiExtraServicesService } from './taxi-extra-services.service.js';
-import { TaxiPassengerOptionsService } from './taxi-passenger-options.service.js';
 
 const makePrismaMock = () => {
   const cityFindUnique = vi.fn();
@@ -24,18 +22,6 @@ const makePrismaMock = () => {
   const serviceCreate = vi.fn();
   const serviceUpdate = vi.fn();
   const serviceDelete = vi.fn();
-
-  const slotFindUnique = vi.fn();
-  const slotFindMany = vi.fn().mockResolvedValue([]);
-  const slotCreate = vi.fn();
-  const slotUpdate = vi.fn();
-  const slotDelete = vi.fn();
-
-  const optionFindUnique = vi.fn();
-  const optionFindMany = vi.fn().mockResolvedValue([]);
-  const optionCreate = vi.fn();
-  const optionUpdate = vi.fn();
-  const optionDelete = vi.fn();
 
   const driverFindUnique = vi.fn();
   const driverFindMany = vi.fn().mockResolvedValue([]);
@@ -69,20 +55,6 @@ const makePrismaMock = () => {
         update: serviceUpdate,
         delete: serviceDelete,
       },
-      taxiDepartureSlot: {
-        findUnique: slotFindUnique,
-        findMany: slotFindMany,
-        create: slotCreate,
-        update: slotUpdate,
-        delete: slotDelete,
-      },
-      taxiPassengerOption: {
-        findUnique: optionFindUnique,
-        findMany: optionFindMany,
-        create: optionCreate,
-        update: optionUpdate,
-        delete: optionDelete,
-      },
       taxiDriver: {
         findUnique: driverFindUnique,
         findMany: driverFindMany,
@@ -112,12 +84,6 @@ const makePrismaMock = () => {
     serviceFindMany,
     serviceCreate,
     serviceUpdate,
-    slotFindUnique,
-    slotFindMany,
-    slotCreate,
-    optionFindUnique,
-    optionFindMany,
-    optionCreate,
     driverFindUnique,
     driverFindMany,
     driverCreate,
@@ -133,20 +99,16 @@ const makePrismaMock = () => {
   };
 };
 
-describe('Taxi dictionaries (cities, services, slots, options)', () => {
+describe('Taxi dictionaries (cities, services)', () => {
   let prisma: ReturnType<typeof makePrismaMock>;
   let cities: TaxiCitiesService;
   let extraServices: TaxiExtraServicesService;
-  let slots: TaxiDepartureSlotsService;
-  let passengerOptions: TaxiPassengerOptionsService;
 
   beforeEach(() => {
     vi.clearAllMocks();
     prisma = makePrismaMock();
     cities = new TaxiCitiesService(prisma.instance);
     extraServices = new TaxiExtraServicesService(prisma.instance);
-    slots = new TaxiDepartureSlotsService(prisma.instance);
-    passengerOptions = new TaxiPassengerOptionsService(prisma.instance);
   });
 
   // ─── cities ─────────────────────────────────────────────────────────────
@@ -293,82 +255,18 @@ describe('Taxi dictionaries (cities, services, slots, options)', () => {
     });
   });
 
-  // ─── departure slots ────────────────────────────────────────────────────
-
-  describe('createDepartureSlot', () => {
-    it('accepts a valid HH:MM time', async () => {
-      prisma.slotFindUnique.mockResolvedValue(null);
-      prisma.slotCreate.mockResolvedValue({ id: 'slot-1', time: '09:30' });
-
-      await slots.create({ time: '09:30' });
-
-      expect(prisma.slotCreate).toHaveBeenCalledWith({
-        data: { time: '09:30', isActive: true, sortOrder: 0 },
-      });
-    });
-
-    it('rejects malformed times with 400', async () => {
-      for (const bad of ['24:00', '9:30', '12:60', '', 'ab:cd']) {
-        await expect(slots.create({ time: bad })).rejects.toThrow(
-          BadRequestException,
-        );
-      }
-    });
-
-    it('rejects a duplicate time with 409', async () => {
-      prisma.slotFindUnique.mockResolvedValue({ id: 'slot-0', time: '09:30' });
-      await expect(slots.create({ time: '09:30' })).rejects.toThrow(
-        ConflictException,
-      );
-    });
-  });
-
-  // ─── passenger options ──────────────────────────────────────────────────
-
-  describe('createPassengerOption', () => {
-    it('creates a positive count option', async () => {
-      prisma.optionFindUnique.mockResolvedValue(null);
-      prisma.optionCreate.mockResolvedValue({ id: 'opt-1', count: 5 });
-
-      await passengerOptions.create({ count: 5 });
-
-      expect(prisma.optionCreate).toHaveBeenCalledWith({
-        data: { count: 5, isActive: true, sortOrder: 0 },
-      });
-    });
-
-    it('rejects zero, negatives and duplicates', async () => {
-      await expect(passengerOptions.create({ count: 0 })).rejects.toThrow(
-        BadRequestException,
-      );
-
-      prisma.optionFindUnique.mockResolvedValue({ id: 'opt-0', count: 3 });
-      await expect(passengerOptions.create({ count: 3 })).rejects.toThrow(
-        ConflictException,
-      );
-    });
-  });
-
-  // ─── lists ──────────────────────────────────────────────────────────────
+  // ─── lists ──────────────────────────────────────────────────────────────────
 
   describe('lists', () => {
     it('return dictionaries shaped as List DTOs', async () => {
       prisma.cityFindMany.mockResolvedValue([{ id: 'c1', name: 'Москва' }]);
       prisma.serviceFindMany.mockResolvedValue([{ id: 's1', name: 'X' }]);
-      prisma.slotFindMany.mockResolvedValue([{ id: 'd1', time: '08:00' }]);
-      prisma.optionFindMany.mockResolvedValue([{ id: 'o1', count: 1 }]);
 
       expect(await cities.list()).toEqual({
         cities: [{ id: 'c1', name: 'Москва' }],
       });
       expect(await extraServices.list()).toEqual({
         services: [{ id: 's1', name: 'X' }],
-      });
-      expect(await slots.list()).toEqual({
-        slots: [{ id: 'd1', time: '08:00' }],
-      });
-      expect(await passengerOptions.list()).toEqual({
-        options: [{ id: 'o1', count: 1 }],
       });
     });
   });

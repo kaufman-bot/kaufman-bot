@@ -342,33 +342,50 @@ model TaxiCityPrice {
 }
 
 /**
- * Recurring daily departure time offered by the wizard (`HH:MM`).
+ * Dynamic wizard step managed by the admin (generic mechanism, change
+ * add-taxi-dynamic-steps). Former dictionaries "Время выезда" and "Количество
+ * человек" are system steps of the same mechanism: `systemKey` marks them
+ * (protected from deletion in CRUD, machine value on their options). Active
+ * steps embed into the order sequence between the destination city and the
+ * extra services by `sortOrder`; `carAttribute` binds the chosen option to a
+ * car attribute — "color" makes car assignment filter free cars by the
+ * chosen color.
  */
-model TaxiDepartureSlot {
-  id        String   @id @default(cuid())
-  time      String   @unique
-  isActive  Boolean  @default(true)
-  sortOrder Int      @default(0)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+model TaxiDynamicStep {
+  id           String   @id @default(cuid())
+  title        String
+  carAttribute String?
+  systemKey    String?
+  isActive     Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
-  orders TaxiOrder[]
+  options TaxiDynamicOption[]
 
-  @@map("taxi_departure_slots")
+  @@map("taxi_dynamic_steps")
 }
 
 /**
- * Passenger-count option offered by the wizard.
+ * Variant of a dynamic step: `label` is the button caption in the bot and
+ * the value shown in the order; `value` carries the machine meaning for the
+ * system PAX step (passenger count used by car assignment) and stays null
+ * for regular steps.
  */
-model TaxiPassengerOption {
+model TaxiDynamicOption {
   id        String   @id @default(cuid())
-  count     Int      @unique
+  stepId    String
+  label     String
+  value     Int?
   isActive  Boolean  @default(true)
   sortOrder Int      @default(0)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  @@map("taxi_passenger_options")
+  step TaxiDynamicStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+
+  @@index([stepId])
+  @@map("taxi_dynamic_options")
 }
 
 /**
@@ -413,20 +430,26 @@ model TaxiCar {
 
 /**
  * Taxi order. Doubles as the wizard state machine row: `status: DRAFT` with
- * `draftStep` tracks wizard progress; `serviceIds` holds the draft's selected
- * extra-service ids. On confirmation the row flips to NEW and stores an
- * immutable snapshot (names, services with surcharges, car, prices) so later
- * dictionary edits never change past orders (design D4/D11). `carId` keeps
- * the assigned car busy while NEW/CONFIRMED (SetNull on car deletion — display
- * relies on the snapshot).
+ * the string `draftStep` key ('from' | 'to' | 'dyn:<stepId>' | 'svc' |
+ * 'confirm') tracks wizard progress; `serviceIds` holds the draft's selected
+ * extra-service ids and `dynamicChoices` the answers of the dynamic steps
+ * ({stepId, stepTitle, optionId, optionLabel}) — on confirmation it doubles
+ * as their snapshot. Legacy display fields `passengerCount` (value of the
+ * chosen PAX option) and `departureSlotLabel` (label of the chosen SLOT
+ * option) keep the order DTO contract stable. On confirmation the row flips
+ * to NEW and stores an immutable snapshot (names, services with surcharges,
+ * car, prices) so later dictionary edits never change past orders (design
+ * D4/D11). `carId` keeps the assigned car busy while NEW/CONFIRMED (SetNull
+ * on car deletion — display relies on the snapshot).
  */
 model TaxiOrder {
   id                 String          @id @default(cuid())
   userId             String
   status             TaxiOrderStatus @default(DRAFT)
-  draftStep          Int             @default(1)
+  draftStep          String          @default("from")
   passengerCount     Int?
   serviceIds         Json?
+  dynamicChoices     Json?
   priceBase          Int?
   priceTotal         Int?
   fromCityName       String?
@@ -438,16 +461,14 @@ model TaxiOrder {
   createdAt          DateTime        @default(now())
   updatedAt          DateTime        @updatedAt
 
-  user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
-  fromCity      TaxiCity?          @relation("OrderFrom", fields: [fromCityId], references: [id], onDelete: Restrict)
-  toCity        TaxiCity?          @relation("OrderTo", fields: [toCityId], references: [id], onDelete: Restrict)
-  departureSlot TaxiDepartureSlot? @relation(fields: [departureSlotId], references: [id], onDelete: SetNull)
-  car           TaxiCar?           @relation(fields: [carId], references: [id], onDelete: SetNull)
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fromCity TaxiCity? @relation("OrderFrom", fields: [fromCityId], references: [id], onDelete: Restrict)
+  toCity   TaxiCity? @relation("OrderTo", fields: [toCityId], references: [id], onDelete: Restrict)
+  car      TaxiCar?  @relation(fields: [carId], references: [id], onDelete: SetNull)
 
-  fromCityId      String?
-  toCityId        String?
-  departureSlotId String?
-  carId           String?
+  fromCityId String?
+  toCityId   String?
+  carId      String?
 
   @@index([userId, status])
   @@index([status, carId])

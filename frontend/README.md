@@ -147,9 +147,9 @@ production bundle.
 The taxi domain has an operator UI at [`/taxi`](src/app/app.routes.ts): the
 [`TaxiAdminLayoutComponent`](src/app/crud/taxi/taxi-admin-layout.component.ts)
 shell is guarded once with `requireAdminGuard` in `app.routes.ts` (the
-children inherit it), renders a seven-item sidebar with `routerLinkActive`
+children inherit it), renders a six-item sidebar with `routerLinkActive`
 highlighting and a nested `<router-outlet>`. Every page is a lazy child route
-(`taxi/cities|services|departure-slots|passenger-options|drivers|prices|orders`,
+(`taxi/cities|services|dynamic-steps|drivers|prices|orders`,
 `/taxi` redirects to `/taxi/cities`), and ADMIN users get a «Такси» link in
 the navbar.
 
@@ -159,16 +159,19 @@ with `400`/`409` errors surfaced through the shared `ApiError` helper:
 
 - **Cities** — route points with kilometrage (drives the price auto-calc);
 - **Services** — extra services with a surcharge and the «car feature» flag;
-- **Departure slots** / **Passenger options** — dictionary rows for the
-  wizard steps;
+- **Dynamic steps** — wizard step cards with their nested option tables
+  (add/edit/delete options; the system «Время выезда» and «Количество
+  человек» steps hide deletion, PAX options carry the passenger count, the
+  «Фильтр по цвету машины» checkbox binds a step to the car-assignment
+  color filter);
 - **Drivers** — driver cards with nested cars (plate, seats, feature
   checkboxes); the card header carries «Изменить» (activates the bottom edit
   form and scrolls to it) and «Удалить» (delete with confirmation);
 - **Prices** — the symmetric city-pair matrix with manual pair editing and a
   «Рассчитать автоматически» button;
-- **Orders** — the order table with passenger, route, prices and the assigned
-  car, a status filter (empty value = the backend default of active
-  NEW+CONFIRMED orders) and a status select.
+- **Orders** — the order table with passenger, route, dynamic step answers
+  (`Шаг: вариант`), prices and the assigned car, a status filter (empty value
+  = the backend default of active NEW+CONFIRMED orders) and a status select.
 
 The user-facing half of the domain is the chat wizard plugin — see
 [`../backend/README.md`](../backend/README.md#taxi-ordering). The generated

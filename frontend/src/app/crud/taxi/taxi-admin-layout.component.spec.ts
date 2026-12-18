@@ -16,7 +16,7 @@ describe('TaxiAdminLayoutComponent', () => {
     fixture = TestBed.createComponent(TaxiAdminLayoutComponent);
   });
 
-  it('renders the sidebar with the seven section links', () => {
+  it('renders the sidebar with the six section links', () => {
     fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
@@ -24,15 +24,14 @@ describe('TaxiAdminLayoutComponent', () => {
     expect(links.map((link) => link.textContent?.trim())).toEqual([
       'Города',
       'Услуги',
-      'Слоты выезда',
-      'Кол-во человек',
+      'Шаги визарда',
       'Водители',
       'Цены',
       'Заказы',
     ]);
   });
 
-  it('points the sidebar links at the seven child routes', () => {
+  it('points the sidebar links at the six child routes', () => {
     fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
@@ -42,8 +41,7 @@ describe('TaxiAdminLayoutComponent', () => {
     expect(hrefs).toEqual([
       '/cities',
       '/services',
-      '/departure-slots',
-      '/passenger-options',
+      '/dynamic-steps',
       '/drivers',
       '/prices',
       '/orders',
@@ -64,15 +62,14 @@ describe('taxi routes configuration', () => {
     expect(taxi?.canActivate).toContain(requireAdminGuard);
   });
 
-  it('lazily declares the seven child pages under /taxi', () => {
+  it('lazily declares the six child pages under /taxi', () => {
     const taxi = routes.find((route) => route.path === 'taxi');
     const paths = (taxi?.children ?? []).map((child) => child.path);
     expect(paths).toEqual([
       '',
       'cities',
       'services',
-      'departure-slots',
-      'passenger-options',
+      'dynamic-steps',
       'drivers',
       'prices',
       'orders',

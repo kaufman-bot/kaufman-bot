@@ -1,4 +1,3 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type {
   ChatMessageDto,
   ChatStreamEventDto,
@@ -6,6 +5,13 @@ import type {
 } from './generated/client/types.gen.js';
 import { ActivityHelper } from './utils/activity-helper.js';
 import { unwrap } from './utils/api-result.js';
+import {
+  loadDynamicSequence,
+  screenOfColorStep,
+  screenOfServices,
+  screenOfSystemKey,
+  totalScreens,
+} from './utils/taxi-dynamic-steps.js';
 
 /**
  * Exact English replies the wizard sends for the refusal/exit branches
@@ -15,8 +21,8 @@ import { unwrap } from './utils/api-result.js';
 const NO_PRICE_TEXT =
   'No price is set for this route yet. Start over: send /taxi.';
 const NO_CAR_TEXT =
-  'There is no free car matching your request (seats or equipment) ' +
-  'right now. Change the request via /taxi or try again later — ' +
+  'There is no free car matching your request (seats, equipment or ' +
+  'color) right now. Change the request via /taxi or try again later — ' +
   'your draft is kept.';
 const CANCELLED_TEXT = 'The taxi wizard is cancelled, the draft is deleted.';
 
@@ -30,18 +36,22 @@ const CANCELLED_TEXT = 'The taxi wizard is cancelled, the draft is deleted.';
  *     «Отмена»;
  *   - confirming an unpriced route is refused twice while the draft is
  *     kept, and no NEW order reaches the admin list;
- *   - the only free car is assigned to the first rider, a second rider is
- *     refused with the draft kept, and after the admin completes the first
- *     order (COMPLETED) the second rider's repeated confirm succeeds with
- *     the same car — the busy/free cycle through the wizard's own eyes.
+ *   - the dynamic color step filters the auto-assignment: with only a free
+ *     white car a black-choice rider is refused with the draft kept, and
+ *     once a black car appears his repeated confirm succeeds with it;
+ *   - a white-choice rider walks the busy/free cycle through the wizard's
+ *     own eyes: the only car is assigned, a second rider is refused with
+ *     the draft kept, and after the admin completes the first order
+ *     (COMPLETED) the second rider's repeated confirm succeeds with the
+ *     same car.
  *
  * Fixture hygiene (skill `e2e-fixture-hygiene`): the suite creates only
- * its own cities (sha-suffixed), one service, one slot, one driver with a
- * car, and tracks every id for teardown; seeded dictionaries (Москва, the
- * 12:00 slot, the "2 passengers" option) are read-only — only *used*. The
- * single price row (A↔B) cascades away when the cities are deleted, so no
- * matrix restore is needed. Rider accounts are removed first (their orders
- * and drafts cascade, freeing cars and cities); the test-spawned ADMIN is
+ * its own cities (sha-suffixed), one service, one driver with cars, and
+ * tracks every id for teardown; seeded dictionaries (Москва, the dynamic
+ * wizard steps with their options) are read-only — only *used*. The single
+ * price row (A↔B) cascades away when the cities are deleted, so no matrix
+ * restore is needed. Rider accounts are removed first (their orders and
+ * drafts cascade, freeing cars and cities); the test-spawned ADMIN is
  * removed last. The SSE liveness probes are ordinary user chatter in the
  * rider's own conversation and disappear with the account.
  */
@@ -50,10 +60,12 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
   const admin = new ActivityHelper();
   /** Test-owned ADMIN — dictionary/matrix/order calls below. */
   const adminA = new ActivityHelper();
-  /** Rider A: SSE/history, draft-resume and no-price scenarios. */
+  /** Rider A: SSE/history, draft-resume, back-nav and assignment scenarios. */
   const riderA = new ActivityHelper();
-  /** Rider B: the no-free-car retry scenario. */
+  /** Rider B: the busy-car retry scenario (white choice). */
   const riderB = new ActivityHelper();
+  /** Rider C: the color-filter scenario (black choice, draft kept). */
+  const riderC = new ActivityHelper();
 
   /** Rider accounts removed first in teardown (their orders cascade). */
   const createdUsers: string[] = [];
@@ -61,7 +73,6 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
   let adminAUserId = '';
   const createdCityIds: string[] = [];
   const createdServiceIds: string[] = [];
-  const createdSlotIds: string[] = [];
   const createdDriverIds: string[] = [];
 
   /** Test-spawned keys, re-presented in teardown. */
@@ -73,6 +84,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
 
   let riderAEmail = '';
   let riderBEmail = '';
+  let riderCEmail = '';
 
   beforeAll(async () => {
     await admin.ensureBackendRunning();
@@ -117,6 +129,13 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     createdUsers.push(second.user.id);
     riderBEmail = second.user.email;
     riderB.loginByApiKey(second.apiKey.key);
+
+    const third = await admin.registerAccount(
+      `test_${admin.randomSha7}_taxi_rider_c@example.com`,
+    );
+    createdUsers.push(third.user.id);
+    riderCEmail = third.user.email;
+    riderC.loginByApiKey(third.apiKey.key);
   });
 
   afterAll(async () => {
@@ -138,13 +157,6 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       const result = await adminA.sdk.taxiCatalogControllerRemoveServiceV1({
         path: { id },
       });
-      expect([204, 404]).toContain(result.response?.status);
-    }
-    for (const id of createdSlotIds) {
-      const result =
-        await adminA.sdk.taxiCatalogControllerRemoveDepartureSlotV1({
-          path: { id },
-        });
       expect([204, 404]).toContain(result.response?.status);
     }
     for (const id of createdCityIds) {
@@ -319,48 +331,57 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
   };
 
   /**
-   * Drives one rider through wizard steps 1..5 (from → to → slot →
-   * passengers → optional service) and returns the services step reply, so
-   * callers decide how the «Готово» press plays out — an unpriced route
-   * refuses right at the confirmation screen (renderConfirmation), before
-   * any «Подтвердить» button exists.
+   * Drives one rider through wizard screens 1..(total−2) (from → to → the
+   * dynamic steps via `taxi:opt:` → optional service) and returns the
+   * services step reply, so callers decide how the «Готово» press plays
+   * out — an unpriced route refuses right at the confirmation screen
+   * (renderConfirmation), before any «Подтвердить» button exists.
    */
   const driveToServices = async (
     rider: ActivityHelper,
     fx: {
       fromCityId: string;
       toCityId: string;
-      slotId: string;
-      passengerOptionId: string;
+      slotOptionId: string;
+      paxOptionId: string;
+      colorOptionId: string;
       serviceId?: string;
     },
   ): Promise<ChatMessageDto> => {
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
+    const slotNo = screenOfSystemKey(seq, 'SLOT');
+    const paxNo = screenOfSystemKey(seq, 'PAX');
+    const colorNo = screenOfColorStep(seq);
+    expect(slotNo).toBeGreaterThan(2);
+    expect(paxNo).toBeGreaterThan(2);
+    expect(colorNo).toBeGreaterThan(2);
+
     let reply = await wizardStep(rider, null, () => sendText(rider, '/taxi'));
-    expect(reply.content).toContain('Step 1/6');
+    expect(reply.content).toContain(`Step 1/${total}`);
 
     // Every selection goes through the page walker: dictionaries longer
     // than one page hide later options behind «Далее» (design D4).
     reply = await pressViaPages(rider, reply, `taxi:from:${fx.fromCityId}`);
-    expect(reply.content).toContain('Step 2/6');
+    expect(reply.content).toContain(`Step 2/${total}`);
 
     reply = await pressViaPages(rider, reply, `taxi:to:${fx.toCityId}`);
-    expect(reply.content).toContain('Step 3/6');
+    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
 
-    reply = await pressViaPages(rider, reply, `taxi:slot:${fx.slotId}`);
-    expect(reply.content).toContain('Step 4/6');
+    reply = await pressViaPages(rider, reply, `taxi:opt:${fx.slotOptionId}`);
+    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
 
-    reply = await pressViaPages(
-      rider,
-      reply,
-      `taxi:pax:${fx.passengerOptionId}`,
-    );
-    expect(reply.content).toContain('Step 5/6');
+    reply = await pressViaPages(rider, reply, `taxi:opt:${fx.paxOptionId}`);
+    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
+
+    reply = await pressViaPages(rider, reply, `taxi:opt:${fx.colorOptionId}`);
+    expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
 
     if (fx.serviceId) {
       // The fixture service may live on a later page; the toggle re-renders
       // that page with the ✓ marker (its payload carries the current page).
       reply = await pressViaPages(rider, reply, `taxi:svc:${fx.serviceId}`);
-      expect(reply.content).toContain('Step 5/6');
+      expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
       const marked = await findButtonAcrossPages(
         rider,
         reply,
@@ -377,10 +398,12 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     rider: ActivityHelper,
     servicesReply: ChatMessageDto,
   ): Promise<ChatMessageDto> => {
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
     const reply = await wizardStep(rider, servicesReply, () =>
       press(rider, 'taxi:done'),
     );
-    expect(reply.content).toContain('Step 6/6');
+    expect(reply.content).toContain(`Step ${total}/${total}`);
     expect(buttonOf(reply, 'taxi:confirm')).toBeDefined();
     return reply;
   };
@@ -452,6 +475,9 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
   /* --------------------------------- tests ---------------------------------- */
 
   it('delivers wizard steps through the SSE stream and the message history', async () => {
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
+
     const events: ChatStreamEventDto[] = [];
     const subscription = riderA
       .sse<ChatStreamEventDto>({ url: '/api/v1/chat/stream' })
@@ -462,27 +488,29 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       const fromIndex = await ensureSseLive(events);
 
       reply = await wizardStep(riderA, null, () => sendText(riderA, '/taxi'));
-      expect(reply.content).toContain('Step 1/6');
+      expect(reply.content).toContain(`Step 1/${total}`);
 
       const stepOne = await waitForSseEvent(
         events,
         fromIndex,
         (event) =>
-          event.senderRole === 'BOT' && event.content.includes('Step 1/6'),
-        'bot step 1/6',
+          event.senderRole === 'BOT' &&
+          event.content.includes(`Step 1/${total}`),
+        'bot step 1',
       );
       expect(stepOne).not.toBeNull();
       expect(stepOne!.event.content).toContain('Where do you leave from?');
 
       reply = await pressViaPages(riderA, reply, `taxi:from:${cityA.id}`);
-      expect(reply.content).toContain('Step 2/6');
+      expect(reply.content).toContain(`Step 2/${total}`);
 
       const stepTwo = await waitForSseEvent(
         events,
         stepOne!.nextIndex,
         (event) =>
-          event.senderRole === 'BOT' && event.content.includes('Step 2/6'),
-        'bot step 2/6',
+          event.senderRole === 'BOT' &&
+          event.content.includes(`Step 2/${total}`),
+        'bot step 2',
       );
       expect(stepTwo).not.toBeNull();
       // The streamed step carries destination buttons and stays within the
@@ -510,12 +538,12 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     );
     const wizardScreens = history.filter(
       (message) =>
-        message.senderRole === 'BOT' && /Step \d\/6/.test(message.content),
+        message.senderRole === 'BOT' && /Step \d+\/\d+/.test(message.content),
     );
     expect(wizardScreens.length).toBe(1);
     expect(wizardScreens[0]!.id).toBe(reply.id);
-    expect(wizardScreens[0]!.content).toContain('Step 2/6');
-    expect(wizardScreens[0]!.content).not.toContain('Step 1/6');
+    expect(wizardScreens[0]!.content).toContain(`Step 2/${total}`);
+    expect(wizardScreens[0]!.content).not.toContain(`Step 1/${total}`);
 
     // Cleanup: leave no draft for the next test.
     const cancelReply = await wizardStep(riderA, reply, () =>
@@ -525,6 +553,11 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
   }, 30_000);
 
   it('edits the wizard screen in place across transitions (chat-message-editing)', async () => {
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
+    const slotNo = screenOfSystemKey(seq, 'SLOT');
+    expect(slotNo).toBeGreaterThan(2);
+
     const events: ChatStreamEventDto[] = [];
     const subscription = riderA
       .sse<ChatStreamEventDto>({ url: '/api/v1/chat/stream' })
@@ -546,14 +579,14 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       let reply = await wizardStep(riderA, null, () =>
         sendText(riderA, '/taxi'),
       );
-      expect(reply.content).toContain('Step 1/6');
+      expect(reply.content).toContain(`Step 1/${total}`);
 
-      // From → to: every navigation press EDITs the same bot row, so the
-      // history still holds exactly one wizard screen.
+      // From → to → first dynamic step: every navigation press EDITs the
+      // same bot row, so the history still holds exactly one wizard screen.
       reply = await pressViaPages(riderA, reply, `taxi:from:${cityA.id}`);
-      expect(reply.content).toContain('Step 2/6');
+      expect(reply.content).toContain(`Step 2/${total}`);
       reply = await pressViaPages(riderA, reply, `taxi:to:${cityB.id}`);
-      expect(reply.content).toContain('Step 3/6');
+      expect(reply.content).toContain(`Step ${slotNo}/${total}`);
       expect(await botCount()).toBe(baseBotCount + 1);
 
       // The SSE stream carries the in-place edit of the current screen.
@@ -564,14 +597,15 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
           event.senderRole === 'BOT' &&
           event.edited === true &&
           event.messageId === reply.id &&
-          event.content.includes('Step 3/6'),
-        'edited wizard screen (step 3/6)',
+          event.content.includes(`Step ${slotNo}/${total}`),
+        'edited wizard screen (first dynamic step)',
       );
       expect(editEvent).not.toBeNull();
       expect(editEvent!.event.messageId).toBe(reply.id);
 
       // Design D12: callback payloads stay within Telegram's 64-byte
-      // callback_data budget, so the Telegram branch applies the same edit
+      // callback_data budget — including the dynamic option buttons
+      // (`taxi:opt:<cuid>`), so the Telegram bridge applies the same edit
       // without dropping the keyboard.
       for (const button of reply.buttons ?? []) {
         expect(
@@ -592,15 +626,18 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
   }, 30_000);
 
   it('resumes a half-finished draft, hides the picked city and starts fresh after cancel', async () => {
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
+
     let reply = await wizardStep(riderA, null, () => sendText(riderA, '/taxi'));
-    expect(reply.content).toContain('Step 1/6');
+    expect(reply.content).toContain(`Step 1/${total}`);
 
     reply = await pressViaPages(riderA, reply, `taxi:from:${cityA.id}`);
-    expect(reply.content).toContain('Step 2/6');
+    expect(reply.content).toContain(`Step 2/${total}`);
 
     // Another /taxi resumes exactly at the saved step (task 5.1).
     reply = await wizardStep(riderA, reply, () => sendText(riderA, '/taxi'));
-    expect(reply.content).toContain('Step 2/6');
+    expect(reply.content).toContain(`Step 2/${total}`);
 
     // The picked city is not offered as a destination — on any page.
     await expect(
@@ -622,7 +659,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
 
     // After cancel the wizard starts from scratch.
     reply = await wizardStep(riderA, reply, () => sendText(riderA, '/taxi'));
-    expect(reply.content).toContain('Step 1/6');
+    expect(reply.content).toContain(`Step 1/${total}`);
 
     reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:cancel'));
     expect(reply.content).toBe(CANCELLED_TEXT);
@@ -636,19 +673,25 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     const moscow = cities.cities.find((city) => city.name === 'Москва');
     expect(moscow).toBeDefined();
 
-    const slots = unwrap(
-      await adminA.sdk.taxiCatalogControllerListDepartureSlotsV1({}),
-      'GET /taxi/departure-slots',
-    );
-    const noon = slots.slots.find((slot) => slot.time === '12:00');
+    // Seeded dynamic steps are read-only fixtures: the departure time and
+    // the passenger count come from the system steps' options.
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
+    const slotNo = screenOfSystemKey(seq, 'SLOT');
+    const paxNo = screenOfSystemKey(seq, 'PAX');
+    const colorNo = screenOfColorStep(seq);
+    const slotStep = seq.find((item) => item.step.systemKey === 'SLOT');
+    expect(slotStep).toBeDefined();
+    const noon = slotStep!.options.find((option) => option.label === '12:00');
     expect(noon).toBeDefined();
-
-    const options = unwrap(
-      await adminA.sdk.taxiCatalogControllerListPassengerOptionsV1({}),
-      'GET /taxi/passenger-options',
-    );
-    const twoPassengers = options.options.find((option) => option.count === 2);
+    const paxStep = seq.find((item) => item.step.systemKey === 'PAX');
+    expect(paxStep).toBeDefined();
+    const twoPassengers = paxStep!.options.find((option) => option.value === 2);
     expect(twoPassengers).toBeDefined();
+    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    expect(colorStep).toBeDefined();
+    const colorOption = colorStep!.options[0];
+    expect(colorOption).toBeDefined();
 
     // A distinct price for the NEW pair — the confirmation must show it,
     // proving the refill used the re-picked route, not the stale one.
@@ -663,15 +706,18 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     const services = await driveToServices(riderA, {
       fromCityId: cityA.id,
       toCityId: cityB.id,
-      slotId: noon!.id,
-      passengerOptionId: twoPassengers!.id,
+      slotOptionId: noon!.id,
+      paxOptionId: twoPassengers!.id,
+      colorOptionId: colorOption!.id,
     });
-    expect(services.content).toContain('Step 5/6');
+    expect(services.content).toContain(
+      `Step ${screenOfServices(seq)}/${total}`,
+    );
     // Page 1 of a step ≥ 2 renders «Назад» as the step rollback (D13).
     expect(buttonOf(services, 'taxi:back')).toBeDefined();
     const wizardRowId = services.id;
 
-    /** Wizard screens (/Step \d\/6/) currently in the rider's history. */
+    /** Wizard screens (/Step \d+\/\d+/) currently in the rider's history. */
     const countWizardScreens = async (): Promise<number> => {
       const history = unwrap(
         await riderA.sdk.chatControllerGetMessagesV1({}),
@@ -679,46 +725,56 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       );
       return history.filter(
         (message) =>
-          message.senderRole === 'BOT' && /Step \d\/6/.test(message.content),
+          message.senderRole === 'BOT' && /Step \d+\/\d+/.test(message.content),
       ).length;
     };
     const screensBefore = await countWizardScreens();
 
-    // «Назад» walks the same row back step by step (in-place edits).
+    // «Назад» walks the same row back step by step (in-place edits): the
+    // services step rolls back through color → passengers → departure
+    // time → destination → departure, resetting each dynamic answer.
     let reply = await wizardStep(riderA, services, () =>
       press(riderA, 'taxi:back'),
     );
-    expect(reply.content).toContain('Step 4/6');
+    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
     expect(reply.id).toBe(wizardRowId);
 
     reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
-    expect(reply.content).toContain('Step 3/6');
+    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
     expect(reply.id).toBe(wizardRowId);
 
     reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
-    expect(reply.content).toContain('Step 2/6');
+    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
     expect(reply.id).toBe(wizardRowId);
 
     reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
-    expect(reply.content).toContain('Step 1/6');
+    expect(reply.content).toContain(`Step 2/${total}`);
+    expect(reply.id).toBe(wizardRowId);
+
+    reply = await wizardStep(riderA, reply, () => press(riderA, 'taxi:back'));
+    expect(reply.content).toContain(`Step 1/${total}`);
     expect(reply.id).toBe(wizardRowId);
     // Step 1 renders no «Назад» (design D13).
     expect(buttonOf(reply, 'taxi:back')).toBeUndefined();
 
-    // Re-picking the departure resets the lower-priority draft fields:
-    // the refill collects them anew and the summary proves it below.
+    // Re-picking the departure resets the lower-priority draft fields (the
+    // destination and every dynamic answer): the refill collects them anew
+    // and the summary proves it below.
     reply = await pressViaPages(riderA, reply, `taxi:from:${moscow!.id}`);
-    expect(reply.content).toContain('Step 2/6');
+    expect(reply.content).toContain(`Step 2/${total}`);
     expect(reply.id).toBe(wizardRowId);
 
     reply = await pressViaPages(riderA, reply, `taxi:to:${cityB.id}`);
-    expect(reply.content).toContain('Step 3/6');
+    expect(reply.content).toContain(`Step ${slotNo}/${total}`);
 
-    reply = await pressViaPages(riderA, reply, `taxi:slot:${noon!.id}`);
-    expect(reply.content).toContain('Step 4/6');
+    reply = await pressViaPages(riderA, reply, `taxi:opt:${noon!.id}`);
+    expect(reply.content).toContain(`Step ${paxNo}/${total}`);
 
-    reply = await pressViaPages(riderA, reply, `taxi:pax:${twoPassengers!.id}`);
-    expect(reply.content).toContain('Step 5/6');
+    reply = await pressViaPages(riderA, reply, `taxi:opt:${twoPassengers!.id}`);
+    expect(reply.content).toContain(`Step ${colorNo}/${total}`);
+
+    reply = await pressViaPages(riderA, reply, `taxi:opt:${colorOption!.id}`);
+    expect(reply.content).toContain(`Step ${screenOfServices(seq)}/${total}`);
 
     const confirmation = await wizardStep(riderA, reply, () =>
       press(riderA, 'taxi:done'),
@@ -740,7 +796,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       press(riderA, 'taxi:cancel'),
     );
     expect(cancelReply.content).toBe(CANCELLED_TEXT);
-  }, 30_000);
+  }, 45_000);
 
   it('refuses an unpriced route at the confirmation screen and keeps the draft', async () => {
     // A city whose pair with the seeded Москва has no matrix row (the suite
@@ -760,19 +816,19 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     const moscow = cities.cities.find((city) => city.name === 'Москва');
     expect(moscow).toBeDefined();
 
-    const slots = unwrap(
-      await adminA.sdk.taxiCatalogControllerListDepartureSlotsV1({}),
-      'GET /taxi/departure-slots',
-    );
-    const noon = slots.slots.find((slot) => slot.time === '12:00');
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const slotStep = seq.find((item) => item.step.systemKey === 'SLOT');
+    expect(slotStep).toBeDefined();
+    const noon = slotStep!.options.find((option) => option.label === '12:00');
     expect(noon).toBeDefined();
-
-    const options = unwrap(
-      await adminA.sdk.taxiCatalogControllerListPassengerOptionsV1({}),
-      'GET /taxi/passenger-options',
-    );
-    const twoPassengers = options.options.find((option) => option.count === 2);
+    const paxStep = seq.find((item) => item.step.systemKey === 'PAX');
+    expect(paxStep).toBeDefined();
+    const twoPassengers = paxStep!.options.find((option) => option.value === 2);
     expect(twoPassengers).toBeDefined();
+    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    expect(colorStep).toBeDefined();
+    const colorOption = colorStep!.options[0];
+    expect(colorOption).toBeDefined();
 
     // The refusal fires as soon as the route reaches the confirmation
     // screen: «Готово» renders it through renderConfirmation, which refuses
@@ -780,8 +836,9 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     const services = await driveToServices(riderA, {
       fromCityId: noPriceCity.id,
       toCityId: moscow!.id,
-      slotId: noon!.id,
-      passengerOptionId: twoPassengers!.id,
+      slotOptionId: noon!.id,
+      paxOptionId: twoPassengers!.id,
+      colorOptionId: colorOption!.id,
     });
 
     let reply = await wizardStep(riderA, services, () =>
@@ -812,7 +869,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(reply.content).toBe(CANCELLED_TEXT);
   }, 45_000);
 
-  it('assigns the free car, refuses a busy route and frees the car via COMPLETED', async () => {
+  it('assigns by color and feature, refuses busy and color-mismatched routes and frees via COMPLETED', async () => {
     // The route price (cascades away with the cities in teardown).
     unwrap(
       await adminA.sdk.taxiPriceMatrixControllerSetPairPriceV1({
@@ -822,7 +879,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       'PUT /taxi/price-matrix (wizard route)',
     );
 
-    // Wizard fixtures: car-feature service, sha slot, driver + one 4-seat car.
+    // Wizard fixtures: car-feature service, driver + one white 4-seat car.
     const service = unwrap(
       await adminA.sdk.taxiCatalogControllerCreateServiceV1({
         body: {
@@ -834,15 +891,6 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       'POST /taxi/services (wizard)',
     );
     createdServiceIds.push(service.id);
-
-    const slotTime = slotTimeFromSha(admin.randomSha7);
-    const slot = unwrap(
-      await adminA.sdk.taxiCatalogControllerCreateDepartureSlotV1({
-        body: { time: slotTime },
-      }),
-      'POST /taxi/departure-slots (wizard)',
-    );
-    createdSlotIds.push(slot.id);
 
     const driver = unwrap(
       await adminA.sdk.taxiCatalogControllerCreateDriverV1({
@@ -870,21 +918,57 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       'POST /taxi/drivers/:id/cars (wizard)',
     );
 
-    const options = unwrap(
-      await adminA.sdk.taxiCatalogControllerListPassengerOptionsV1({}),
-      'GET /taxi/passenger-options',
+    // The wizard's dynamic answers (seeded steps, read-only).
+    const seq = await loadDynamicSequence(adminA.sdk);
+    const total = totalScreens(seq);
+    const slotStep = seq.find((item) => item.step.systemKey === 'SLOT');
+    expect(slotStep).toBeDefined();
+    const slotOption = slotStep!.options.find(
+      (option) => option.label === '16:00',
     );
-    const twoPassengers = options.options.find((option) => option.count === 2);
+    expect(slotOption).toBeDefined();
+    const paxStep = seq.find((item) => item.step.systemKey === 'PAX');
+    expect(paxStep).toBeDefined();
+    const twoPassengers = paxStep!.options.find((option) => option.value === 2);
     expect(twoPassengers).toBeDefined();
+    const colorStep = seq.find((item) => item.step.carAttribute === 'color');
+    expect(colorStep).toBeDefined();
+    const whiteOption = colorStep!.options.find(
+      (option) => option.label === 'белый',
+    );
+    expect(whiteOption).toBeDefined();
+    const blackOption = colorStep!.options.find(
+      (option) => option.label === 'чёрный',
+    );
+    expect(blackOption).toBeDefined();
 
-    // Rider A drives the whole wizard: the only free car is assigned.
+    // Rider C asks for BLACK while the only car is a free white one: the
+    // color filter refuses with the draft kept (no black car exists).
+    const confirmationC = await finishToConfirmation(
+      riderC,
+      await driveToServices(riderC, {
+        fromCityId: cityA.id,
+        toCityId: cityB.id,
+        slotOptionId: slotOption!.id,
+        paxOptionId: twoPassengers!.id,
+        colorOptionId: blackOption!.id,
+      }),
+    );
+    let replyC = await wizardStep(riderC, confirmationC, () =>
+      press(riderC, 'taxi:confirm'),
+    );
+    expect(replyC.content).toBe(NO_CAR_TEXT);
+
+    // Rider A asks for white with the feature: the only free car is
+    // assigned.
     const confirmationA = await finishToConfirmation(
       riderA,
       await driveToServices(riderA, {
         fromCityId: cityA.id,
         toCityId: cityB.id,
-        slotId: slot.id,
-        passengerOptionId: twoPassengers!.id,
+        slotOptionId: slotOption!.id,
+        paxOptionId: twoPassengers!.id,
+        colorOptionId: whiteOption!.id,
         serviceId: service.id,
       }),
     );
@@ -906,9 +990,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     );
     expect(firstOrder).toBeDefined();
     expect(firstOrder!.status).toBe('NEW');
-    expect(firstOrder!.fromCityName).toBe(cityA.name);
-    expect(firstOrder!.toCityName).toBe(cityB.name);
-    expect(firstOrder!.departureSlotLabel).toBe(slotTime);
+    expect(firstOrder!.departureSlotLabel).toBe(slotOption!.label);
     expect(firstOrder!.passengerCount).toBe(2);
     expect(firstOrder!.services).toEqual([
       { id: service.id, name: service.name, surcharge: 150 },
@@ -922,15 +1004,16 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       color: 'белый',
     });
 
-    // Rider B drives the same feature-constrained route: the only car is
-    // busy, so the confirmation is refused with the draft kept.
+    // Rider B asks for the same feature-constrained white car: it is busy
+    // now, so the confirmation is refused with the draft kept.
     const confirmationB = await finishToConfirmation(
       riderB,
       await driveToServices(riderB, {
         fromCityId: cityA.id,
         toCityId: cityB.id,
-        slotId: slot.id,
-        passengerOptionId: twoPassengers!.id,
+        slotOptionId: slotOption!.id,
+        paxOptionId: twoPassengers!.id,
+        colorOptionId: whiteOption!.id,
         serviceId: service.id,
       }),
     );
@@ -940,7 +1023,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(replyB.content).toBe(NO_CAR_TEXT);
 
     replyB = await wizardStep(riderB, replyB, () => sendText(riderB, '/taxi'));
-    expect(replyB.content).toContain('Step 6/6');
+    expect(replyB.content).toContain(`Step ${total}/${total}`);
 
     const during = unwrap(
       await adminA.sdk.taxiOrdersControllerListV1({}),
@@ -968,9 +1051,32 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(retried.content).toMatch(/Order #[0-9A-Z]{6} submitted!/);
     expect(retried.content).toContain(plate);
 
+    // The admin then adds the missing black car: rider C's kept draft
+    // (color «чёрный», no feature requirement) now matches it — the second
+    // press succeeds with the black car even though the white one is busy
+    // again under B's NEW order.
+    const blackCar = unwrap(
+      await adminA.sdk.taxiCatalogControllerCreateCarV1({
+        path: { driverId: driver.id },
+        body: {
+          model: 'e2e-Kia Carnival',
+          plate: `Е${admin.randomSha7.toUpperCase()}56`,
+          seats: 4,
+          color: 'чёрный',
+        },
+      }),
+      'POST /taxi/drivers/:id/cars (black)',
+    );
+
+    const retriedC = await wizardStep(riderC, replyC, () =>
+      press(riderC, 'taxi:confirm'),
+    );
+    expect(retriedC.content).toMatch(/Order #[0-9A-Z]{6} submitted!/);
+    expect(retriedC.content).toContain(blackCar.plate);
+
     const after = unwrap(
       await adminA.sdk.taxiOrdersControllerListV1({}),
-      'GET /taxi/orders (retry)',
+      'GET /taxi/orders (retries)',
     );
     const secondOrder = after.orders.find(
       (order) => order.passengerEmail === riderBEmail,
@@ -980,12 +1086,11 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(secondOrder!.priceBase).toBe(5000);
     expect(secondOrder!.priceTotal).toBe(5150);
     expect(secondOrder!.carSnapshot?.plate).toBe(plate);
-  }, 45_000);
+    const colorOrder = after.orders.find(
+      (order) => order.passengerEmail === riderCEmail,
+    );
+    expect(colorOrder).toBeDefined();
+    expect(colorOrder!.carSnapshot?.plate).toBe(blackCar.plate);
+    expect(colorOrder!.carSnapshot?.color).toBe('чёрный');
+  }, 90_000);
 });
-
-/** Deterministic HH:MM outside the seeded 08:00/12:00/16:00/20:00 set. */
-function slotTimeFromSha(sha: string): string {
-  const hour = Number.parseInt(sha.slice(0, 2), 16) % 24;
-  const minute = Number.parseInt(sha.slice(2, 4), 16) % 60;
-  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
-}

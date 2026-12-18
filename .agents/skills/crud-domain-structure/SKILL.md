@@ -83,14 +83,14 @@ flow, and its list answers wrap the array in a DTO (`{ cities: [...] }`).
 
 ## Entities already on the stack
 
-| Entity                                                                   | How it uses the stack                                                                                                                                                                                                         |
-| ------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Taxi cities, extra services, departure slots, passenger options, drivers | `CrudService` descendants (full row flow)                                                                                                                                                                                     |
-| Taxi cars                                                                | Composite key `(driverId, carId)` — standalone helpers, no base class                                                                                                                                                         |
-| Taxi price matrix                                                        | Pair-addressed — own flow, `@AdminCrudApi()` envelope only                                                                                                                                                                    |
-| Admin users (`UsersService`)                                             | `@AdminCrudApi()` envelope + shared `requireBoolean`; the row flow is not inherited (no create operation, actor-guarded remove)                                                                                               |
-| Button presets, telegram bots                                            | Owner-scoped `(ownerId, id)` rows — `@AdminCrudApi()` envelope with each controller's pinned wording + shared `requireBoolean`; ownership filter and conditional writes stay in the service                                   |
-| API keys                                                                 | Owner-scoped with a **non-admin** envelope — the controller stays explicitly decorated and must NOT get `AdminCrudApi` (only `ApiKeyGuard`, own header wording, no class-level 403; foreign keys answer 403 on update/remove) |
+| Entity                                                                    | How it uses the stack                                                                                                                                                                                                         |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Taxi cities, extra services, dynamic steps, dynamic step options, drivers | `CrudService` descendants (full row flow)                                                                                                                                                                                     |
+| Taxi cars                                                                 | Composite key `(driverId, carId)` — standalone helpers, no base class                                                                                                                                                         |
+| Taxi price matrix                                                         | Pair-addressed — own flow, `@AdminCrudApi()` envelope only                                                                                                                                                                    |
+| Admin users (`UsersService`)                                              | `@AdminCrudApi()` envelope + shared `requireBoolean`; the row flow is not inherited (no create operation, actor-guarded remove)                                                                                               |
+| Button presets, telegram bots                                             | Owner-scoped `(ownerId, id)` rows — `@AdminCrudApi()` envelope with each controller's pinned wording + shared `requireBoolean`; ownership filter and conditional writes stay in the service                                   |
+| API keys                                                                  | Owner-scoped with a **non-admin** envelope — the controller stays explicitly decorated and must NOT get `AdminCrudApi` (only `ApiKeyGuard`, own header wording, no class-level 403; foreign keys answer 403 on update/remove) |
 
 Legacy entity-specific validators with their own message wording (e.g.
 `Preset name cannot be empty`) are kept verbatim — the strings are part
@@ -118,8 +118,8 @@ grep -Rln "extends CrudService" backend/src/crud/services/
 ```
 
 Expected: no hits for the first; the second lists the stack descendants
-(`taxi-cities`, `taxi-extra-services`, `taxi-departure-slots`,
-`taxi-passenger-options`, `taxi-drivers`). Composite-key and pair-addressed
+(`taxi-cities`, `taxi-extra-services`, `taxi-dynamic-steps`,
+`taxi-dynamic-options`, `taxi-drivers`). Composite-key and pair-addressed
 services (cars, price matrix) legitimately do not appear.
 
 ## Related files

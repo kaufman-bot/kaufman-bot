@@ -2,21 +2,20 @@ import { Injectable, inject } from '@angular/core';
 import type {
   CreateTaxiCarRequestDto,
   CreateTaxiCityRequestDto,
-  CreateTaxiDepartureSlotRequestDto,
   CreateTaxiDriverRequestDto,
+  CreateTaxiDynamicOptionRequestDto,
+  CreateTaxiDynamicStepRequestDto,
   CreateTaxiExtraServiceRequestDto,
-  CreateTaxiPassengerOptionRequestDto,
   TaxiCityDto,
-  TaxiDepartureSlotDto,
   TaxiDriverDto,
+  TaxiDynamicStepDto,
   TaxiExtraServiceDto,
-  TaxiPassengerOptionDto,
   UpdateTaxiCarRequestDto,
   UpdateTaxiCityRequestDto,
-  UpdateTaxiDepartureSlotRequestDto,
   UpdateTaxiDriverRequestDto,
+  UpdateTaxiDynamicOptionRequestDto,
+  UpdateTaxiDynamicStepRequestDto,
   UpdateTaxiExtraServiceRequestDto,
-  UpdateTaxiPassengerOptionRequestDto,
 } from '../../../../../backend/test/generated/client';
 import { Sdk } from '../../../../../backend/test/generated/client';
 import { SessionService } from '../../session.service';
@@ -28,10 +27,10 @@ import { unwrap } from '../sdk-error';
 export type {
   TaxiCarDto,
   TaxiCityDto,
-  TaxiDepartureSlotDto,
   TaxiDriverDto,
+  TaxiDynamicOptionDto,
+  TaxiDynamicStepDto,
   TaxiExtraServiceDto,
-  TaxiPassengerOptionDto,
 } from '../../../../../backend/test/generated/client';
 
 /**
@@ -114,27 +113,24 @@ export class TaxiServicesSource extends CrudDataSource<TaxiExtraServiceDto> {
 }
 
 @Injectable({ providedIn: 'root' })
-export class TaxiSlotsSource extends CrudDataSource<TaxiDepartureSlotDto> {
+export class TaxiDynamicStepsSource extends CrudDataSource<TaxiDynamicStepDto> {
   private readonly sdk = createSdk();
 
-  protected override async fetchItems(): Promise<TaxiDepartureSlotDto[]> {
-    return (await unwrap(this.sdk.taxiCatalogControllerListDepartureSlotsV1()))
-      .slots;
+  protected override async fetchItems(): Promise<TaxiDynamicStepDto[]> {
+    return (await unwrap(this.sdk.taxiCatalogControllerListDynamicStepsV1()))
+      .steps;
   }
 
-  createSlot(body: CreateTaxiDepartureSlotRequestDto): Promise<void> {
+  createStep(body: CreateTaxiDynamicStepRequestDto): Promise<void> {
     return this.write(() =>
-      unwrap(this.sdk.taxiCatalogControllerCreateDepartureSlotV1({ body })),
+      unwrap(this.sdk.taxiCatalogControllerCreateDynamicStepV1({ body })),
     );
   }
 
-  updateSlot(
-    id: string,
-    body: UpdateTaxiDepartureSlotRequestDto,
-  ): Promise<void> {
+  updateStep(id: string, body: UpdateTaxiDynamicStepRequestDto): Promise<void> {
     return this.write(() =>
       unwrap(
-        this.sdk.taxiCatalogControllerUpdateDepartureSlotV1({
+        this.sdk.taxiCatalogControllerUpdateDynamicStepV1({
           path: { id },
           body,
         }),
@@ -142,40 +138,35 @@ export class TaxiSlotsSource extends CrudDataSource<TaxiDepartureSlotDto> {
     );
   }
 
-  removeSlot(id: string): Promise<void> {
+  removeStep(id: string): Promise<void> {
     return this.write(() =>
       unwrap(
-        this.sdk.taxiCatalogControllerRemoveDepartureSlotV1({ path: { id } }),
+        this.sdk.taxiCatalogControllerRemoveDynamicStepV1({ path: { id } }),
       ),
     );
   }
-}
 
-@Injectable({ providedIn: 'root' })
-export class TaxiPassengerOptionsSource extends CrudDataSource<TaxiPassengerOptionDto> {
-  private readonly sdk = createSdk();
-
-  protected override async fetchItems(): Promise<TaxiPassengerOptionDto[]> {
-    return (
-      await unwrap(this.sdk.taxiCatalogControllerListPassengerOptionsV1())
-    ).options;
-  }
-
-  createPassengerOption(
-    body: CreateTaxiPassengerOptionRequestDto,
-  ): Promise<void> {
-    return this.write(() =>
-      unwrap(this.sdk.taxiCatalogControllerCreatePassengerOptionV1({ body })),
-    );
-  }
-
-  updatePassengerOption(
-    id: string,
-    body: UpdateTaxiPassengerOptionRequestDto,
+  createOption(
+    stepId: string,
+    body: CreateTaxiDynamicOptionRequestDto,
   ): Promise<void> {
     return this.write(() =>
       unwrap(
-        this.sdk.taxiCatalogControllerUpdatePassengerOptionV1({
+        this.sdk.taxiCatalogControllerCreateDynamicStepOptionV1({
+          path: { id: stepId },
+          body,
+        }),
+      ),
+    );
+  }
+
+  updateOption(
+    id: string,
+    body: UpdateTaxiDynamicOptionRequestDto,
+  ): Promise<void> {
+    return this.write(() =>
+      unwrap(
+        this.sdk.taxiCatalogControllerUpdateDynamicOptionV1({
           path: { id },
           body,
         }),
@@ -183,12 +174,10 @@ export class TaxiPassengerOptionsSource extends CrudDataSource<TaxiPassengerOpti
     );
   }
 
-  removePassengerOption(id: string): Promise<void> {
+  removeOption(id: string): Promise<void> {
     return this.write(() =>
       unwrap(
-        this.sdk.taxiCatalogControllerRemovePassengerOptionV1({
-          path: { id },
-        }),
+        this.sdk.taxiCatalogControllerRemoveDynamicOptionV1({ path: { id } }),
       ),
     );
   }

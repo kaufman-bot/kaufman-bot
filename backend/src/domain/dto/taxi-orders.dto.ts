@@ -46,6 +46,25 @@ export class TaxiOrderServiceSnapshotDto {
   }
 }
 
+/** One dynamic-step answer, frozen at confirmation (design D2). */
+export class TaxiOrderDynamicChoiceDto {
+  @ApiProperty({ description: 'Dynamic step id at confirmation time' })
+  stepId: string;
+
+  @ApiProperty({ description: 'Step title at confirmation time' })
+  stepTitle: string;
+
+  @ApiProperty({ description: 'Chosen option id at confirmation time' })
+  optionId: string;
+
+  @ApiProperty({ description: 'Chosen option label at confirmation time' })
+  optionLabel: string;
+
+  constructor(partial: Partial<TaxiOrderDynamicChoiceDto> = {}) {
+    Object.assign(this, partial);
+  }
+}
+
 /** Submitted taxi order as shown in the admin list. */
 export class TaxiOrderDto {
   @ApiProperty({ description: 'cuid of the order' })
@@ -98,6 +117,15 @@ export class TaxiOrderDto {
     type: Number,
   })
   passengerCount?: number | null;
+
+  @ApiProperty({
+    description:
+      'Answers of the dynamic wizard steps (step title + option label), ' +
+      'frozen at confirmation',
+    type: TaxiOrderDynamicChoiceDto,
+    isArray: true,
+  })
+  dynamicChoices: TaxiOrderDynamicChoiceDto[];
 
   @ApiProperty({
     description: 'Selected services with surcharges, frozen at confirmation',

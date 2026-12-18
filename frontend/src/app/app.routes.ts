@@ -60,17 +60,10 @@ export const routes: Routes = [
           ),
       },
       {
-        path: 'departure-slots',
+        path: 'dynamic-steps',
         loadComponent: () =>
-          import('./crud/taxi/departure-slots.component').then(
-            (m) => m.TaxiDepartureSlotsComponent,
-          ),
-      },
-      {
-        path: 'passenger-options',
-        loadComponent: () =>
-          import('./crud/taxi/passenger-options.component').then(
-            (m) => m.TaxiPassengerOptionsComponent,
+          import('./crud/taxi/dynamic-steps.component').then(
+            (m) => m.TaxiDynamicStepsComponent,
           ),
       },
       {
