@@ -54,6 +54,12 @@ export interface ChatMessage {
    * — the single channel it was written from.
    */
   deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+  /**
+   * Friendly notice rendered under the message when a transport failed to
+   * deliver it (design D13); null otherwise. The backend sanitizes this —
+   * the raw technical error text never reaches user-side contracts.
+   */
+  deliveryNotice: string | null;
   readAt: string | null;
   createdAt: string;
 }
@@ -75,6 +81,12 @@ export interface ChatStreamEvent {
    * bubble content by messageId. Absent on regular (new) messages.
    */
   edited?: boolean;
+  /**
+   * Friendly delivery-failure notice (design D13): set only on delivery
+   * error events, which describe an already-known message — consumers
+   * attach the notice to the existing bubble instead of appending.
+   */
+  deliveryNotice?: string | null;
   createdAt: string;
 }
 

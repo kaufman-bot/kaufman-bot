@@ -29,18 +29,34 @@ import type { MessageReplySnapshot } from './message-reply-snapshot.interface.js
  * latest BOT message of the conversation instead of creating a new one, so
  * consumers replace the bubble content by `messageId` rather than appending.
  * Omitted for ordinary messages.
+ *
+ * `kind=DELIVERY_ERROR` (design D13) is published by a delivery bridge after
+ * a transport failed to deliver a BOT message. It carries the failed message's
+ * own fields (id/content) so consumers can attach the failure to the existing
+ * bubble, plus `deliveryError` with the full technical text — that payload is
+ * admin-only: the user-side SSE mapper strips it and substitutes the sanitized
+ * DELIVERY_FAILURE_NOTICE. `channel` stays null so the bridge never
+ * re-processes its own failure events.
  */
+/** Technical detail of one failed delivery attempt (admin-only payload). */
+export interface DeliveryErrorSnapshot {
+  channel: 'WEB' | 'TELEGRAM';
+  error: string;
+  createdAt: string;
+}
+
 export interface ChatEvent {
   conversationId: string;
   messageId: string;
   senderRole: 'USER' | 'BOT';
   content: string;
   createdAt: string;
-  kind?: 'TEXT' | 'BUTTON';
+  kind?: 'TEXT' | 'BUTTON' | 'DELIVERY_ERROR';
   buttons?: KeyboardButtonDto[] | null;
   channel?: 'WEB' | 'TELEGRAM' | null;
   botName?: string | null;
   operatorEmail?: string | null;
   replyTo?: MessageReplySnapshot | null;
   edited?: boolean;
+  deliveryError?: DeliveryErrorSnapshot | null;
 }

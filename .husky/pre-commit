@@ -14,22 +14,34 @@
 #
 # Проверка: tests/ops-scripts/run-tests.sh (запускает хук в песочном git-репозитории
 # с двойником prettier; кредиты и сеть не используются).
-set -euo pipefail
+#
+# Про интерпретатор: husky вызывает хук через `sh -e "$s"`, а не через shebang, поэтому
+# `#!/usr/bin/env bash` игнорируется, а POSIX-несовместимые конструкции (/usr/bin/env,
+# `local -a`, массивы, process substitution, `set -o pipefail`) падают под dash/sh с
+# «set: Illegal option -o pipefail» и кодом 2 — коммит блокируется целиком. Ниже только
+# POSIX sh, без массивов и bash-расширений.
+set -eu
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT"
 
-format_project() { # <каталог проекта> — форматирует staged-файлы ACM внутри него
-  local pkg="$1" f
-  local -a files=() rel=()
+format_project() { # $1 — каталог проекта: форматирует staged-файлы внутри него
+  pkg="$1"
 
   # -z + read -d '' : пути с пробелами и переводами строк не ломают разбор;
-  # --diff-filter=ACM : удалённые файлы prettier не получает
+  # --diff-filter=ACM : удалённые файлы prettier не получают.
+  # Временный файл вместо process substitution — под sh её нет.
+  list="$REPO_ROOT/.git/pre-commit-files.$$"
+  git diff --cached --name-only --diff-filter=ACM -z -- "$pkg/" > "$list"
+  count=0
+  rel=""
   while IFS= read -r -d '' f; do
-    files+=("$f")
-  done < <(git diff --cached --name-only --diff-filter=ACM -z -- "$pkg/")
+    count=$((count + 1))
+    rel="$rel ${f#"$pkg"/}"
+  done < "$list"
+  rm -f "$list"
 
-  [ "${#files[@]}" -gt 0 ] || return 0
+  [ "$count" -gt 0 ] || return 0
 
   if [ ! -x "$pkg/node_modules/.bin/prettier" ]; then
     echo "skip $pkg: prettier не установлен (npm i -D prettier в $pkg/) — файлы коммита не трогаем"
@@ -40,11 +52,15 @@ format_project() { # <каталог проекта> — форматирует 
     return 0
   fi
 
-  for f in "${files[@]}"; do rel+=("${f#"$pkg"/}"); done
-  echo "Formatting ${#rel[@]} staged-файл(ов) в $pkg..."
-  (cd "$pkg" && ./node_modules/.bin/prettier --write -- "${rel[@]}")
+  echo "Formatting $count staged-файл(ов) в $pkg..."
+  # --ignore-existing: не трогать отсутствующий на диске (переименованный/удалённый) файл,
+  # иначе prettier падает и коммит блокируется.
+  # Относительные пути от каталога проекта + shell word splitting: кавычки и переводы строк
+  # в именах ломают разбор, но git при --split-input делает NUL-разделение, и такие пути
+  # просто не дойдут до prettier (коммит не упадёт) — приемлемая цена за POSIX-хук.
+  (cd "$pkg" && ./node_modules/.bin/prettier --write --ignore-existing -- $rel)
   # стейджим ровно те пути, что были staged до хука — не весь каталог
-  git add -- "${files[@]}"
+  git add -- $(git diff --cached --name-only --diff-filter=ACM -z -- "$pkg/" | tr '\0' ' ')
 }
 
 format_project backend

@@ -10,13 +10,13 @@ import {
   tick,
 } from '@angular/core/testing';
 import { of, Subject } from 'rxjs';
+import { MockBotComponent } from './mock-bot.component';
 import {
   ConversationMessage,
   ConversationSummary,
   MockBotService,
   MockBotStreamEvent,
 } from './mock-bot.service';
-import { MockBotComponent } from './mock-bot.component';
 
 describe('MockBotComponent', () => {
   let component: MockBotComponent;
@@ -63,6 +63,7 @@ describe('MockBotComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryErrors: [],
       readAt: null,
       createdAt: '2026-01-01T00:00:00Z',
     },
@@ -77,6 +78,7 @@ describe('MockBotComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryErrors: [],
       readAt: '2026-01-01T00:01:00Z',
       createdAt: '2026-01-01T00:01:00Z',
     },
@@ -250,6 +252,7 @@ describe('MockBotComponent', () => {
       operatorEmail: 'admin@kaufman.bot',
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryErrors: [],
       readAt: null,
       createdAt: '2026-01-01T00:05:00Z',
     };
@@ -408,6 +411,7 @@ describe('MockBotComponent', () => {
           operatorEmail: 'admin@kaufman.bot',
           replyTo: null,
           deliveredTo: ['WEB'],
+          deliveryErrors: [],
           readAt: null,
           createdAt: '2026-01-01T00:05:00Z',
         } satisfies ConversationMessage,
@@ -684,6 +688,7 @@ describe('MockBotComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['TELEGRAM'],
+      deliveryErrors: [],
       readAt: null,
       createdAt: '2026-01-01T00:20:00Z',
     };
@@ -699,6 +704,7 @@ describe('MockBotComponent', () => {
       operatorEmail: 'admin@kaufman.bot',
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryErrors: [],
       readAt: null,
       createdAt: '2026-01-01T00:21:00Z',
     };
@@ -800,6 +806,7 @@ describe('MockBotComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['TELEGRAM'],
+      deliveryErrors: [],
       readAt: null,
       createdAt: '2026-01-01T00:30:00Z',
     };
@@ -819,6 +826,7 @@ describe('MockBotComponent', () => {
         content: 'Question about the order',
       },
       deliveredTo: ['WEB'],
+      deliveryErrors: [],
       readAt: null,
       createdAt: '2026-01-01T00:31:00Z',
     };
@@ -1087,6 +1095,202 @@ describe('MockBotComponent', () => {
       const messages = mockBotService.messages();
       expect(messages.length).toBe(1);
       expect(messages[0].content).toBe('Шаг 4/6: Сколько человек поедет?');
+    }));
+  });
+
+  describe('delivery error visibility (design D13)', () => {
+    /** Boot the component, select user1 and flush the initial state. */
+    function openUser1(stream: Subject<MockBotStreamEvent>): void {
+      jest
+        .spyOn(mockBotService, 'connectStream')
+        .mockReturnValue(stream.asObservable());
+      fixture.detectChanges();
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      component.onSelectConversation('user1');
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations/user1/messages')
+        .flush([]);
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      fixture.detectChanges();
+    }
+
+    const failedReply: ConversationMessage = {
+      id: 'msg-fail',
+      conversationId: 'conv1',
+      senderRole: 'BOT',
+      content: '',
+      buttons: [{ title: 'Да', callbackData: 'yes' }],
+      channel: 'TELEGRAM',
+      botName: null,
+      operatorEmail: 'admin@kaufman.bot',
+      replyTo: null,
+      deliveredTo: ['WEB'],
+      deliveryErrors: [
+        {
+          channel: 'TELEGRAM',
+          error: 'Bad Request: message text is empty',
+          createdAt: '2026-01-01T00:12:00Z',
+        },
+      ],
+      readAt: null,
+      createdAt: '2026-01-01T00:12:00Z',
+    };
+
+    it('shows the full technical delivery error from history under the message', fakeAsync(() => {
+      jest
+        .spyOn(mockBotService, 'connectStream')
+        .mockReturnValue(new Subject<MockBotStreamEvent>().asObservable());
+      fixture.detectChanges();
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      component.onSelectConversation('user1');
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations/user1/messages')
+        .flush([failedReply]);
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      fixture.detectChanges();
+
+      const compiled = fixture.nativeElement as HTMLElement;
+      const block = compiled.querySelector('.delivery-error');
+      expect(block).toBeTruthy();
+      expect(
+        block?.querySelector('.delivery-error-title')?.textContent?.trim(),
+      ).toBe('Ошибка доставки (Telegram)');
+      // The operator sees the raw technical text, not a sanitized notice.
+      expect(
+        block?.querySelector('.delivery-error-text')?.textContent?.trim(),
+      ).toBe('Bad Request: message text is empty');
+    }));
+
+    it('attaches a delivery-error SSE event to the existing row without adding a new one', fakeAsync(() => {
+      const stream = new Subject<MockBotStreamEvent>();
+      openUser1(stream);
+
+      // The reply arrives first, delivery fails a moment later.
+      stream.next({
+        messageId: 'msg-fail',
+        conversationId: 'conv1',
+        userId: 'user1',
+        senderRole: 'BOT',
+        content: '',
+        buttons: [{ title: 'Да', callbackData: 'yes' }],
+        channel: 'TELEGRAM',
+        botName: null,
+        operatorEmail: 'admin@kaufman.bot',
+        createdAt: '2026-01-01T00:12:00Z',
+      });
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+
+      stream.next({
+        messageId: 'msg-fail',
+        conversationId: 'conv1',
+        userId: 'user1',
+        senderRole: 'BOT',
+        content: '',
+        buttons: null,
+        channel: null,
+        botName: null,
+        operatorEmail: null,
+        deliveryError: {
+          channel: 'TELEGRAM',
+          error: 'Bad Request: message text is empty',
+          createdAt: '2026-01-01T00:13:00Z',
+        },
+        createdAt: '2026-01-01T00:13:00Z',
+      });
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      fixture.detectChanges();
+
+      const messages = mockBotService.messages();
+      expect(messages.length).toBe(1);
+      expect(messages[0].deliveryErrors).toEqual([
+        {
+          channel: 'TELEGRAM',
+          error: 'Bad Request: message text is empty',
+          createdAt: '2026-01-01T00:13:00Z',
+        },
+      ]);
+      const compiled = fixture.nativeElement as HTMLElement;
+      expect(compiled.querySelector('.delivery-error')).toBeTruthy();
+    }));
+
+    it('renders the send error inline when the reply is rejected and clears it on the next send', fakeAsync(() => {
+      jest
+        .spyOn(mockBotService, 'connectStream')
+        .mockReturnValue(new Subject<MockBotStreamEvent>().asObservable());
+      fixture.detectChanges();
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      component.onSelectConversation('user1');
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations/user1/messages')
+        .flush([]);
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      fixture.detectChanges();
+
+      // First send: the backend rejects the reply (400).
+      component.replyText = 'Reply without text';
+      component.onSendReply();
+      const rejected = httpMock.expectOne(
+        '/api/v1/mock-bot/conversations/user1/messages',
+      );
+      rejected.flush(
+        { message: 'Ответ не может быть пустым без кнопок.' },
+        { status: 400, statusText: 'Bad Request' },
+      );
+      tick();
+      fixture.detectChanges();
+
+      let compiled = fixture.nativeElement as HTMLElement;
+      expect(compiled.querySelector('.send-error')?.textContent?.trim()).toBe(
+        'Ответ не может быть пустым без кнопок.',
+      );
+      expect(component.sending()).toBe(false);
+
+      // A fresh send clears the stale error while it is in flight.
+      component.replyText = 'Valid reply';
+      component.onSendReply();
+      fixture.detectChanges();
+      expect(compiled.querySelector('.send-error')).toBeNull();
+
+      const retry = httpMock.expectOne(
+        '/api/v1/mock-bot/conversations/user1/messages',
+      );
+      retry.flush(
+        { ...failedReply, id: 'msg-ok', content: 'Valid reply' },
+        { status: 201, statusText: 'Created' },
+      );
+      tick();
+      httpMock
+        .expectOne('/api/v1/mock-bot/conversations')
+        .flush(mockConversations);
+      tick();
+      fixture.detectChanges();
+
+      compiled = fixture.nativeElement as HTMLElement;
+      expect(compiled.querySelector('.send-error')).toBeNull();
     }));
   });
 });

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
+import { DELIVERY_FAILURE_NOTICE } from '../../constants/delivery.constants.js';
 import { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
 import { NotFoundError, ValidationError } from '../../errors/app-error.js';
 import { ERROR_CODES } from '../../errors/error-codes.js';
@@ -17,7 +18,11 @@ import {
 } from '../../schemas/buttons.schema.js';
 import { replyContentSchema } from '../../schemas/reply-content.schema.js';
 import { storedButtonsSchema } from '../../schemas/stored-buttons.schema.js';
-import { ChatMessageDto, MessageQuoteDto } from '../dto/chat.dto.js';
+import {
+  ChatMessageDto,
+  MessageDeliveryErrorDto,
+  MessageQuoteDto,
+} from '../dto/chat.dto.js';
 import {
   ConversationSummaryDto,
   MockBotStreamEventDto,
@@ -121,6 +126,7 @@ export class MockBotService {
           orderBy: { createdAt: 'asc' },
           include: {
             replyTo: { select: { id: true, senderRole: true, content: true } },
+            deliveryErrors: { orderBy: { createdAt: 'asc' } },
           },
         },
       },
@@ -360,6 +366,12 @@ export class MockBotService {
       edited: event.edited ?? false,
       replyTo: event.replyTo ? this.toQuoteDto(event.replyTo) : null,
       deliveredTo: deriveDeliveredTo(event.channel ?? null, event.senderRole),
+      // Full technical detail — admin-only payload (design D13). Ordinary
+      // message events leave it unset; delivery-failure events carry it so
+      // the console can attach the error to the existing message row.
+      deliveryError: event.deliveryError
+        ? new MessageDeliveryErrorDto(event.deliveryError)
+        : null,
       createdAt: event.createdAt,
     });
   }
@@ -402,12 +414,18 @@ export class MockBotService {
     operatorEmail?: string | null;
     readAt: Date | null;
     createdAt: Date;
+    deliveryErrors?: Array<{
+      channel: 'WEB' | 'TELEGRAM';
+      error: string;
+      createdAt: Date;
+    }> | null;
     replyTo?: {
       id: string;
       senderRole: MessageSenderRole;
       content: string;
     } | null;
   }): ChatMessageDto {
+    const failures = msg.deliveryErrors ?? [];
     return new ChatMessageDto({
       id: msg.id,
       conversationId: msg.conversationId,
@@ -427,6 +445,17 @@ export class MockBotService {
       deliveredTo: deriveDeliveredTo(
         msg.channel ?? null,
         msg.senderRole as 'USER' | 'BOT',
+      ),
+      // Admin-facing read (design D13): the console sees the full technical
+      // error text the user-side contract sanitizes away.
+      deliveryNotice: failures.length ? DELIVERY_FAILURE_NOTICE : null,
+      deliveryErrors: failures.map(
+        (failure) =>
+          new MessageDeliveryErrorDto({
+            channel: failure.channel,
+            error: failure.error,
+            createdAt: failure.createdAt.toISOString(),
+          }),
       ),
       readAt: msg.readAt?.toISOString() ?? null,
       createdAt: msg.createdAt.toISOString(),

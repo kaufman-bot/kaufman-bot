@@ -42,6 +42,17 @@ export interface MessageQuote {
   content: string;
 }
 
+/**
+ * Technical detail of one failed delivery attempt (design D13); matches
+ * `MessageDeliveryErrorDto`. Admin-only payload — the user chat never
+ * receives it.
+ */
+export interface MessageDeliveryError {
+  channel: 'WEB' | 'TELEGRAM';
+  error: string;
+  createdAt: string;
+}
+
 export interface ConversationMessage {
   id: string;
   conversationId: string;
@@ -69,6 +80,11 @@ export interface ConversationMessage {
    * replies with a TELEGRAM snapshot are dual-delivered (web + Telegram).
    */
   deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+  /**
+   * Full technical details of failed delivery attempts (design D13) —
+   * empty when every transport delivered the message.
+   */
+  deliveryErrors: MessageDeliveryError[];
   readAt: string | null;
   createdAt: string;
 }
@@ -93,6 +109,12 @@ export interface MockBotStreamEvent {
    * row content by messageId. Absent on regular (new) messages.
    */
   edited?: boolean;
+  /**
+   * Full technical detail of a failed delivery attempt (design D13): set
+   * only on delivery-error events, which describe an already-known row —
+   * the console attaches the error to it instead of appending.
+   */
+  deliveryError?: MessageDeliveryError | null;
   createdAt: string;
 }
 
@@ -156,13 +178,17 @@ export class MockBotService {
    * non-empty; the console validates before calling. `replyToMessageId`
    * links the reply to a USER message of the same conversation (quote).
    * POST /api/v1/mock-bot/conversations/:userId/messages
+   *
+   * Errors propagate to the subscriber (design D13): the console renders
+   * the delivery-relevant rejection (e.g. a 400 from the backend) inline
+   * instead of silently treating the reply as sent.
    */
   sendReply(
     userId: string,
     content: string,
     buttons?: KeyboardButton[],
     replyToMessageId?: string,
-  ): Observable<ConversationMessage | null> {
+  ): Observable<ConversationMessage> {
     const body: Record<string, unknown> = { content: content.trim() };
     if (buttons && buttons.length > 0) {
       body['buttons'] = buttons;
@@ -170,12 +196,10 @@ export class MockBotService {
     if (replyToMessageId) {
       body['replyToMessageId'] = replyToMessageId;
     }
-    return this.http
-      .post<ConversationMessage>(
-        `${API_V1}/mock-bot/conversations/${userId}/messages`,
-        body,
-      )
-      .pipe(catchError(() => of(null)));
+    return this.http.post<ConversationMessage>(
+      `${API_V1}/mock-bot/conversations/${userId}/messages`,
+      body,
+    );
   }
 
   /**

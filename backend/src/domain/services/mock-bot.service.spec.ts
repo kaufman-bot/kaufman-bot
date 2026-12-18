@@ -1,4 +1,6 @@
+import { firstValueFrom, Subject, take, toArray } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DELIVERY_FAILURE_NOTICE } from '../../constants/delivery.constants.js';
 import { AppError } from '../../errors/app-error.js';
 import { ERROR_CODES } from '../../errors/error-codes.js';
 import { ERROR_MESSAGES } from '../../errors/error-messages.js';
@@ -7,6 +9,7 @@ import {
   MessageSenderRole,
 } from '../../generated/prisma/enums.js';
 import type { MockBotStreamEventDto } from '../dto/mock-bot.dto.js';
+import type { ChatEvent } from '../interfaces/chat-event.interface.js';
 import { ChatEventsService } from './chat-events.service.js';
 import type { MessageChannelService } from './message-channel.service.js';
 import { MockBotService } from './mock-bot.service.js';
@@ -342,6 +345,89 @@ describe('MockBotService', () => {
         senderRole: 'USER',
         content: 'question',
       });
+    });
+
+    it('exposes the full technical delivery errors to the operator (design D13)', async () => {
+      prismaMock.conversationFindUnique.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+        messages: [
+          {
+            id: 'msg-1',
+            conversationId: 'conv-1',
+            senderRole: MessageSenderRole.BOT,
+            kind: MessageKind.TEXT,
+            content: '',
+            buttons: [{ title: 'Да', callbackData: 'yes' }],
+            channel: 'TELEGRAM',
+            botName: 'Kaufman Bot',
+            operatorEmail: null,
+            readAt: null,
+            createdAt: new Date('2024-01-01'),
+            deliveryErrors: [
+              {
+                channel: 'TELEGRAM',
+                error: 'Bad Request: message text is empty',
+                createdAt: new Date('2024-01-01T01:00:00Z'),
+              },
+            ],
+          },
+        ],
+      });
+      prismaMock.messageUpdateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.getConversationMessages('user-1');
+
+      // The console query joins the failure rows (admin-only payload).
+      expect(prismaMock.conversationFindUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: {
+            messages: expect.objectContaining({
+              include: expect.objectContaining({
+                deliveryErrors: { orderBy: { createdAt: 'asc' } },
+              }),
+            }),
+          },
+        }),
+      );
+      // The operator sees the full technical text, not just the notice.
+      expect(result[0].deliveryNotice).toBe(DELIVERY_FAILURE_NOTICE);
+      expect(result[0].deliveryErrors).toEqual([
+        {
+          channel: 'TELEGRAM',
+          error: 'Bad Request: message text is empty',
+          createdAt: '2024-01-01T01:00:00.000Z',
+        },
+      ]);
+    });
+
+    it('keeps deliveryErrors empty when every delivery succeeded', async () => {
+      prismaMock.conversationFindUnique.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+        messages: [
+          {
+            id: 'msg-1',
+            conversationId: 'conv-1',
+            senderRole: MessageSenderRole.BOT,
+            kind: MessageKind.TEXT,
+            content: 'Delivered',
+            buttons: null,
+            channel: 'TELEGRAM',
+            botName: 'Kaufman Bot',
+            operatorEmail: null,
+            readAt: null,
+            createdAt: new Date('2024-01-01'),
+            deliveryErrors: [],
+          },
+        ],
+      });
+      prismaMock.messageUpdateMany.mockResolvedValue({ count: 1 });
+
+      const result = await service.getConversationMessages('user-1');
+
+      expect(result[0].deliveryNotice).toBeNull();
+      expect(result[0].deliveryErrors).toEqual([]);
     });
   });
 
@@ -878,6 +964,61 @@ describe('MockBotService', () => {
     });
   });
 
+  describe('streamEvents (delivery error passthrough)', () => {
+    it('carries the full technical delivery error on DELIVERY_ERROR events (design D13)', async () => {
+      const bus = new Subject<ChatEvent>();
+      chatEventsMock.streamAll.mockReturnValue(bus.asObservable());
+
+      const stream$ = service.streamEvents();
+      const collected = firstValueFrom(stream$.pipe(take(1), toArray()));
+
+      bus.next({
+        conversationId: 'conv-1',
+        messageId: 'msg-1',
+        senderRole: 'BOT',
+        content: '',
+        createdAt: new Date().toISOString(),
+        kind: 'DELIVERY_ERROR',
+        buttons: null,
+        channel: null,
+        deliveryError: {
+          channel: 'TELEGRAM',
+          error: 'Bad Request: message text is empty',
+          createdAt: new Date('2024-01-01T01:00:00Z').toISOString(),
+        },
+      });
+
+      const received = await collected;
+      expect(received[0].deliveryError).toEqual({
+        channel: 'TELEGRAM',
+        error: 'Bad Request: message text is empty',
+        createdAt: '2024-01-01T01:00:00.000Z',
+      });
+    });
+
+    it('leaves deliveryError unset on ordinary message events', async () => {
+      const bus = new Subject<ChatEvent>();
+      chatEventsMock.streamAll.mockReturnValue(bus.asObservable());
+
+      const stream$ = service.streamEvents();
+      const collected = firstValueFrom(stream$.pipe(take(1), toArray()));
+
+      bus.next({
+        conversationId: 'conv-1',
+        messageId: 'msg-1',
+        senderRole: 'BOT',
+        content: 'hello',
+        createdAt: new Date().toISOString(),
+        kind: 'TEXT',
+        buttons: null,
+        channel: 'TELEGRAM',
+      });
+
+      const received = await collected;
+      expect(received[0].deliveryError).toBeNull();
+    });
+  });
+
   describe('enrichStreamEventWithUserId', () => {
     it('should add userId to the event from conversation', async () => {
       prismaMock.conversationFindUnique.mockResolvedValue({
@@ -898,6 +1039,7 @@ describe('MockBotService', () => {
         edited: false,
         replyTo: null,
         deliveredTo: ['WEB'],
+        deliveryError: null,
         createdAt: new Date().toISOString(),
       };
 
@@ -922,6 +1064,7 @@ describe('MockBotService', () => {
         edited: false,
         replyTo: null,
         deliveredTo: ['WEB'],
+        deliveryError: null,
         createdAt: new Date().toISOString(),
       };
 

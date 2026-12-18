@@ -12,6 +12,11 @@ import {
 import { FormsModule } from '@angular/forms';
 import { Subscription } from 'rxjs';
 import {
+  channelBadgeOf,
+  identityClassOf,
+  senderLabelOf,
+} from '../../utils/message-identity';
+import {
   ButtonPreset,
   ConversationMessage,
   ConversationSummary,
@@ -19,11 +24,6 @@ import {
   MockBotService,
   MockBotStreamEvent,
 } from './mock-bot.service';
-import {
-  channelBadgeOf,
-  identityClassOf,
-  senderLabelOf,
-} from '../../utils/message-identity';
 
 /**
  * Operator console for the mock bot. Beyond the plain conversation list
@@ -200,6 +200,21 @@ import {
                   @if (channelBadge(msg); as badge) {
                     <span class="channel-badge">{{ badge }}</span>
                   }
+                  @for (
+                    failure of msg.deliveryErrors;
+                    track failure.createdAt
+                  ) {
+                    <div class="delivery-error">
+                      <span class="delivery-error-title">
+                        Ошибка доставки ({{
+                          failureChannelLabel(failure.channel)
+                        }})
+                      </span>
+                      <span class="delivery-error-text">{{
+                        failure.error
+                      }}</span>
+                    </div>
+                  }
                   @if (msg.senderRole === 'USER') {
                     <button
                       type="button"
@@ -293,6 +308,10 @@ import {
                   Отменить
                 </button>
               </div>
+            }
+
+            @if (sendError(); as error) {
+              <p class="send-error">{{ error }}</p>
             }
 
             <form class="reply-form" (ngSubmit)="onSendReply()">
@@ -686,6 +705,37 @@ import {
         display: flex;
         gap: 0.5rem;
       }
+      .delivery-error {
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
+        border: 1px solid #d32f2f;
+        background: #fdecea;
+        border-radius: 6px;
+        padding: 0.3rem 0.5rem;
+        margin-top: 0.4rem;
+      }
+      .delivery-error-title {
+        font-size: 0.75rem;
+        font-weight: 600;
+        color: #b71c1c;
+      }
+      .delivery-error-text {
+        font-family: monospace;
+        font-size: 0.75rem;
+        color: #8e1414;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .send-error {
+        color: #b71c1c;
+        background: #fdecea;
+        border: 1px solid #d32f2f;
+        border-radius: 6px;
+        padding: 0.35rem 0.6rem;
+        margin: 0.25rem 0 0;
+        font-size: 0.85rem;
+      }
     `,
   ],
 })
@@ -694,6 +744,12 @@ export class MockBotComponent implements OnInit, OnDestroy, AfterViewChecked {
 
   replyText = '';
   sending = signal(false);
+  /**
+   * Rejection of the last console reply (backend 4xx etc.), shown inline
+   * near the composer (design D13). Cleared on the next send and on
+   * conversation switch.
+   */
+  sendError = signal<string | null>(null);
   /** Working area — the button set that will be attached to the next reply. */
   draftButtons = signal<KeyboardButton[]>([]);
   /** Guards against double-submit on preset mutations while a call is in flight. */
@@ -751,6 +807,7 @@ export class MockBotComponent implements OnInit, OnDestroy, AfterViewChecked {
   onSelectConversation(userId: string): void {
     // Reply mode does not survive a conversation switch.
     this.replyTarget.set(null);
+    this.sendError.set(null);
     this.mockBotService.selectConversation(userId);
     this.shouldScroll = true;
     // Refresh conversations list to update unread counts
@@ -801,6 +858,7 @@ export class MockBotComponent implements OnInit, OnDestroy, AfterViewChecked {
       : undefined;
     const replyToMessageId = this.replyTarget()?.id;
 
+    this.sendError.set(null);
     this.sending.set(true);
     this.mockBotService
       .sendReply(userId, content, buttons, replyToMessageId)
@@ -822,10 +880,26 @@ export class MockBotComponent implements OnInit, OnDestroy, AfterViewChecked {
             this.mockBotService.conversations.set(convs);
           });
         },
-        error: () => {
+        error: (err) => {
+          // Design D13: the console must see why a reply was rejected instead
+          // of silently treating it as sent (e.g. 400 empty reply rules).
+          this.sendError.set(this.errorMessageOf(err));
           this.sending.set(false);
         },
       });
+  }
+
+  /** Human-readable text of a failed HTTP reply (ApiErrorDto shape). */
+  private errorMessageOf(err: unknown): string {
+    const message = (err as { error?: { message?: unknown } })?.error?.message;
+    if (typeof message === 'string' && message.trim()) return message;
+    if (Array.isArray(message) && message.length) return message.join('; ');
+    return 'Ответ не отправлен — попробуйте ещё раз.';
+  }
+
+  /** Channel label in delivery-error blocks («Telegram» / «веб»). */
+  failureChannelLabel(channel: 'WEB' | 'TELEGRAM'): string {
+    return channel === 'TELEGRAM' ? 'Telegram' : 'веб';
   }
 
   getCurrentUserEmail(): string {
@@ -1012,11 +1086,29 @@ export class MockBotComponent implements OnInit, OnDestroy, AfterViewChecked {
     const selectedUserId = this.mockBotService.selectedUserId();
     if (selectedUserId && event.userId === selectedUserId) {
       const current = this.mockBotService.messages();
+      // A delivery-error event (design D13) describes an already-known row:
+      // the full technical failure is attached to it, no new row is added.
+      // An event for a row the console does not have yet is dropped — the
+      // next history reload delivers the row with its failure details.
+      if (event.deliveryError) {
+        const idx = current.findIndex((m) => m.id === event.messageId);
+        if (idx >= 0) {
+          const next = [...current];
+          next[idx] = {
+            ...next[idx],
+            deliveryErrors: [
+              ...(next[idx].deliveryErrors ?? []),
+              event.deliveryError,
+            ],
+          };
+          this.mockBotService.messages.set(next);
+        }
+      }
       // An edit event rewrites an existing bot message in place (design
       // D12): the row content is replaced by messageId, no new row is
       // added. An edit for a row the console does not have yet is dropped —
       // the next history reload delivers the final (edited) content.
-      if (event.edited) {
+      else if (event.edited) {
         const idx = current.findIndex((m) => m.id === event.messageId);
         if (idx >= 0) {
           const next = [...current];
@@ -1039,6 +1131,7 @@ export class MockBotComponent implements OnInit, OnDestroy, AfterViewChecked {
           operatorEmail: event.operatorEmail ?? null,
           replyTo: event.replyTo ?? null,
           deliveredTo: event.deliveredTo ?? [],
+          deliveryErrors: [],
           readAt: null,
           createdAt: event.createdAt,
         };

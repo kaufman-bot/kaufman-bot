@@ -34,6 +34,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:00:00Z',
     },
@@ -48,6 +49,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:01:00Z',
     },
@@ -161,6 +163,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:02:00Z',
     };
@@ -316,6 +319,105 @@ describe('ChatComponent', () => {
     ).toBe(false);
   }));
 
+  describe('delivery failure visibility (design D13)', () => {
+    const failureNotice =
+      'Не удалось доставить сообщение. Мы уже занимаемся этим.';
+
+    it('renders the friendly delivery notice from history under the failed message', fakeAsync(() => {
+      jest.spyOn(chatService, 'connectStream').mockReturnValue(of());
+
+      const failedReply: ChatMessage = {
+        ...mockMessages[1],
+        content: '',
+        buttons: [{ title: 'Да', callbackData: 'yes' }],
+        deliveredTo: ['WEB'],
+        deliveryNotice: failureNotice,
+      };
+
+      fixture.detectChanges();
+      httpMock.expectOne('/api/v1/chat/messages').flush([failedReply]);
+      tick();
+      fixture.detectChanges();
+
+      const compiled = fixture.nativeElement as HTMLElement;
+      const notice = compiled.querySelector('.delivery-notice');
+      expect(notice?.textContent?.trim()).toBe(failureNotice);
+      // Exactly one row: the notice is part of the bubble, not a new one.
+      expect(compiled.querySelectorAll('.message').length).toBe(1);
+    }));
+
+    it('attaches a DELIVERY_ERROR SSE notice to the existing bubble without adding a duplicate', fakeAsync(() => {
+      const streamSubject = new Subject<ChatStreamEvent>();
+      jest
+        .spyOn(chatService, 'connectStream')
+        .mockReturnValue(streamSubject.asObservable());
+
+      fixture.detectChanges();
+      httpMock.expectOne('/api/v1/chat/messages').flush(mockMessages);
+      tick();
+      fixture.detectChanges();
+      expect(chatService.messages().length).toBe(2);
+
+      // The failure event describes an already-known row: the notice is
+      // attached to it, no new bubble is appended.
+      streamSubject.next({
+        messageId: '2',
+        conversationId: 'conv1',
+        senderRole: 'BOT',
+        content: 'Hi there!',
+        channel: null,
+        botName: null,
+        operatorEmail: null,
+        deliveryNotice: failureNotice,
+        createdAt: '2026-01-01T00:04:00Z',
+      });
+      tick();
+      fixture.detectChanges();
+
+      expect(chatService.messages().length).toBe(2);
+      expect(chatService.messages()[1].deliveryNotice).toBe(failureNotice);
+      const compiled = fixture.nativeElement as HTMLElement;
+      expect(
+        compiled
+          .querySelectorAll('.message')[1]
+          .querySelector('.delivery-notice'),
+      ).toBeTruthy();
+    }));
+
+    it('drops a DELIVERY_ERROR event for a message the client does not have yet', fakeAsync(() => {
+      const streamSubject = new Subject<ChatStreamEvent>();
+      jest
+        .spyOn(chatService, 'connectStream')
+        .mockReturnValue(streamSubject.asObservable());
+
+      fixture.detectChanges();
+      httpMock.expectOne('/api/v1/chat/messages').flush(mockMessages);
+      tick();
+      fixture.detectChanges();
+
+      // Unknown id: ignored live — the next history reload delivers the
+      // flagged row, so the user still sees the notice.
+      streamSubject.next({
+        messageId: 'unknown-failure',
+        conversationId: 'conv1',
+        senderRole: 'BOT',
+        content: '',
+        channel: null,
+        botName: null,
+        operatorEmail: null,
+        deliveryNotice: failureNotice,
+        createdAt: '2026-01-01T00:04:00Z',
+      });
+      tick();
+      fixture.detectChanges();
+
+      expect(chatService.messages().length).toBe(2);
+      expect(
+        chatService.messages().some((m) => m.id === 'unknown-failure'),
+      ).toBe(false);
+    }));
+  });
+
   it('should reload history after the SSE stream reconnects', fakeAsync(() => {
     const streamSubject = new Subject<ChatStreamEvent>();
     jest
@@ -341,6 +443,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:05:00Z',
     };
@@ -386,6 +489,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:10:00Z',
     };
@@ -453,6 +557,7 @@ describe('ChatComponent', () => {
           operatorEmail: null,
           replyTo: null,
           deliveredTo: ['WEB'],
+          deliveryNotice: null,
           readAt: null,
           createdAt: '2026-01-01T00:11:00Z',
         } satisfies ChatMessage,
@@ -529,6 +634,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['TELEGRAM'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:20:00Z',
     };
@@ -544,6 +650,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB', 'TELEGRAM'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:21:00Z',
     };
@@ -681,6 +788,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: ['WEB'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:30:00Z',
     };
@@ -700,6 +808,7 @@ describe('ChatComponent', () => {
         content: 'Question about the order',
       },
       deliveredTo: ['WEB', 'TELEGRAM'],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:31:00Z',
     };
@@ -790,6 +899,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: [],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:00:00Z',
       ...overrides,
@@ -1030,6 +1140,7 @@ describe('ChatComponent', () => {
       operatorEmail: null,
       replyTo: null,
       deliveredTo: [],
+      deliveryNotice: null,
       readAt: null,
       createdAt: '2026-01-01T00:00:00Z',
       ...overrides,

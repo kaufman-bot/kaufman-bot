@@ -4,8 +4,8 @@ import {
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { MockBotService } from './mock-bot.service';
 import { SessionService } from '../../session.service';
+import { MockBotService } from './mock-bot.service';
 
 describe('MockBotService', () => {
   let service: MockBotService;
@@ -197,15 +197,30 @@ describe('MockBotService', () => {
       });
     });
 
-    it('returns null on error', () => {
-      service.sendReply('user1', 'test').subscribe((msg) => {
-        expect(msg).toBeNull();
+    it('propagates the HTTP error to the subscriber (design D13)', () => {
+      // The console must see WHY a reply was rejected (e.g. a 400) instead
+      // of silently treating it as sent — the service rethrows, the
+      // component renders the message inline.
+      let errorBody: unknown = null;
+      let errored = false;
+      service.sendReply('user1', 'test').subscribe({
+        next: () => fail('next should not fire on error'),
+        error: (err: { error?: { message?: unknown } }) => {
+          errored = true;
+          errorBody = err?.error?.message;
+        },
       });
 
       const req = httpMock.expectOne(
         '/api/v1/mock-bot/conversations/user1/messages',
       );
-      req.error(new ProgressEvent('network error'));
+      req.flush(
+        { message: 'Ответ не может быть пустым без кнопок.' },
+        { status: 400, statusText: 'Bad Request' },
+      );
+
+      expect(errored).toBe(true);
+      expect(errorBody).toBe('Ответ не может быть пустым без кнопок.');
     });
   });
 

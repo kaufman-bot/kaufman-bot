@@ -25,6 +25,38 @@ export class MessageQuoteDto {
 }
 
 /**
+ * Technical detail of one failed delivery attempt (design D13). Carried only
+ * by admin-facing contracts (mock-bot console history and SSE stream); the
+ * user-side contracts expose the sanitized `deliveryNotice` instead and never
+ * include this raw payload.
+ */
+@ApiExtraModels()
+export class MessageDeliveryErrorDto {
+  @ApiProperty({
+    description:
+      "Transport the delivery failed on (the reply's channel snapshot target)",
+    enum: ['WEB', 'TELEGRAM'],
+  })
+  channel: 'WEB' | 'TELEGRAM';
+
+  @ApiProperty({
+    description:
+      'Full technical error text (e.g. the Telegram API rejection message)',
+  })
+  error: string;
+
+  @ApiProperty({
+    description: 'When the failure was recorded',
+    format: 'date-time',
+  })
+  createdAt: string;
+
+  constructor(partial: Partial<MessageDeliveryErrorDto>) {
+    Object.assign(this, partial);
+  }
+}
+
+/**
  * Channels a message was delivered to, derived from the channel snapshot:
  * USER messages carry the single channel they were written from; BOT
  * replies carry both WEB and TELEGRAM when the reply also went to Telegram.
@@ -38,7 +70,7 @@ export type DeliveredTo = Array<'WEB' | 'TELEGRAM'>;
  * snapshot of inline keyboard buttons captured when the bot message was
  * sent (never mutated by later preset edits).
  */
-@ApiExtraModels(KeyboardButtonDto, MessageQuoteDto)
+@ApiExtraModels(KeyboardButtonDto, MessageQuoteDto, MessageDeliveryErrorDto)
 export class ChatMessageDto {
   @ApiProperty({ description: 'Unique message identifier' })
   id: string;
@@ -115,6 +147,26 @@ export class ChatMessageDto {
   deliveredTo: DeliveredTo;
 
   @ApiProperty({
+    description:
+      'Friendly notice shown to the end user when a transport failed to ' +
+      'deliver this message (null when delivery succeeded or is unknown). ' +
+      'Carries no technical details; populated for user-side reads.',
+    type: String,
+    nullable: true,
+  })
+  deliveryNotice: string | null;
+
+  @ApiProperty({
+    description:
+      'Full technical delivery-failure details (design D13). Populated only ' +
+      'for admin-facing reads (mock-bot console history); empty for ' +
+      'user-side reads.',
+    type: MessageDeliveryErrorDto,
+    isArray: true,
+  })
+  deliveryErrors: MessageDeliveryErrorDto[];
+
+  @ApiProperty({
     description: 'When the opposite side read the message (null if unread)',
     nullable: true,
     format: 'date-time',
@@ -146,6 +198,12 @@ export class ChatMessageDto {
     }
     if (this.deliveredTo === undefined) {
       this.deliveredTo = ['WEB'];
+    }
+    if (this.deliveryNotice === undefined) {
+      this.deliveryNotice = null;
+    }
+    if (this.deliveryErrors === undefined) {
+      this.deliveryErrors = [];
     }
   }
 }
@@ -263,6 +321,17 @@ export class ChatStreamEventDto {
   deliveredTo: DeliveredTo;
 
   @ApiProperty({
+    description:
+      "Friendly notice rendered in the user's chat when a transport failed " +
+      'to deliver this message (design D13; null otherwise). The raw ' +
+      'technical error text is intentionally stripped from user streams — ' +
+      'admins see it in the mock-bot console instead.',
+    type: String,
+    nullable: true,
+  })
+  deliveryNotice: string | null;
+
+  @ApiProperty({
     description: 'When the message was created',
     format: 'date-time',
   })
@@ -290,6 +359,9 @@ export class ChatStreamEventDto {
     }
     if (this.deliveredTo === undefined) {
       this.deliveredTo = ['WEB'];
+    }
+    if (this.deliveryNotice === undefined) {
+      this.deliveryNotice = null;
     }
   }
 }

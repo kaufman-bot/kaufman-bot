@@ -5,7 +5,10 @@ import { Subscription } from 'rxjs';
 import { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
 import type { TelegramSender } from '../../interfaces/telegram-sender.interface.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
-import type { ChatEvent } from '../interfaces/chat-event.interface.js';
+import type {
+  ChatEvent,
+  DeliveryErrorSnapshot,
+} from '../interfaces/chat-event.interface.js';
 import { ChatEventsService } from './chat-events.service.js';
 import { ChatService } from './chat.service.js';
 import { TelegramBindingService } from './telegram-binding.service.js';
@@ -40,6 +43,11 @@ function buildInlineKeyboard(
  *   message row; an `edited` event (design D12) is delivered in place via
  *   `editMessageText` using that stored id, falling back to a new message
  *   (with id backfill) when no id is known or Telegram rejects the edit.
+ *   A final delivery failure (design D13) is recorded as a
+ *   `MessageDeliveryError` row and published back on the bus as a
+ *   DELIVERY_ERROR event — full technical text for the operator console,
+ *   sanitized notice for the user stream. Failure events are never
+ *   re-processed by this subscription.
  * - **Incoming**: processes Telegram updates (text messages, `/start` binding,
  *   callback queries) by delegating to `ChatService` and `TelegramBindingService`.
  *
@@ -68,6 +76,10 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
 
   onApplicationBootstrap(): void {
     this.subscription = this.chatEvents.streamAll().subscribe((event) => {
+      // Delivery-failure events describe a message whose Telegram delivery
+      // already failed once — never forward them again (their null channel
+      // would gate them out anyway, the kind check makes it explicit).
+      if (event.kind === 'DELIVERY_ERROR') return;
       if (event.senderRole === 'BOT') {
         void this.forwardOutgoing(event);
       }
@@ -177,8 +189,61 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
       );
       await this.backfillTelegramMessageId(event.messageId, sentId);
     } catch (err) {
-      this.logger.error(`Outgoing forward failed: ${String(err)}`);
+      const detail = err instanceof Error ? err.message : String(err);
+      this.logger.error(`Outgoing forward failed: ${detail}`);
+      // Design D13: a final delivery failure becomes an observable fact —
+      // a MessageDeliveryError row (admin-only technical text) and a
+      // DELIVERY_ERROR event (console + sanitized user notice).
+      await this.recordDeliveryFailure(event, detail);
     }
+  }
+
+  /**
+   * Records a Telegram delivery failure (design D13): persists the full
+   * technical error on a MessageDeliveryError row (admin-only) and publishes
+   * a DELIVERY_ERROR bus event carrying the failed message's snapshot plus
+   * the error detail. Best effort — a recording failure must never mask the
+   * original delivery error, so it is swallowed with a warning.
+   */
+  private async recordDeliveryFailure(
+    event: ChatEvent,
+    detail: string,
+  ): Promise<void> {
+    const snapshot: DeliveryErrorSnapshot = {
+      // This bridge only delivers to Telegram; every failure inside
+      // forwardOutgoing is a Telegram delivery failure by definition.
+      channel: 'TELEGRAM',
+      error: detail,
+      createdAt: new Date().toISOString(),
+    };
+    try {
+      await this.prisma.messageDeliveryError.create({
+        data: {
+          messageId: event.messageId,
+          channel: 'TELEGRAM',
+          error: detail,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Failed to record delivery error for message ${event.messageId}: ${String(err)}`,
+      );
+    }
+    // channel stays null and kind is DELIVERY_ERROR so this event can never
+    // be re-processed as an outgoing forward by the subscription above.
+    this.chatEvents.publish({
+      conversationId: event.conversationId,
+      messageId: event.messageId,
+      senderRole: 'BOT',
+      content: event.content,
+      createdAt: snapshot.createdAt,
+      kind: 'DELIVERY_ERROR',
+      buttons: event.buttons ?? null,
+      channel: null,
+      botName: event.botName ?? null,
+      operatorEmail: event.operatorEmail ?? null,
+      deliveryError: snapshot,
+    });
   }
 
   /**

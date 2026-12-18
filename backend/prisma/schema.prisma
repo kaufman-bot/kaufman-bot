@@ -169,13 +169,39 @@ model Message {
   readAt            DateTime?
   createdAt         DateTime          @default(now())
 
-  conversation Conversation   @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  pluginTask   BotPluginTask?
-  replyTo      Message?       @relation("MessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
-  replies      Message[]      @relation("MessageReply")
+  conversation   Conversation           @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  pluginTask     BotPluginTask?
+  replyTo        Message?               @relation("MessageReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        Message[]              @relation("MessageReply")
+  deliveryErrors MessageDeliveryError[]
 
   @@index([conversationId, createdAt])
   @@map("messages")
+}
+
+/**
+ * Transport delivery failure recorded by a delivery bridge (design D13):
+ * one row per failed attempt to hand a BOT message to its channel snapshot
+ * target (today — the Telegram bridge; future transports record here too).
+ * The technical `error` text is admin-only: user-facing contracts expose a
+ * sanitized notice instead (see DELIVERY_FAILURE_NOTICE and the mapping
+ * schemas, which never copy this column into user DTOs).
+ */
+model MessageDeliveryError {
+  id        String         @id @default(cuid())
+  messageId String
+  channel   MessageChannel
+  /**
+   * Full technical error text (e.g. the Telegram API rejection). Admin-only:
+   * never exposed through user-side endpoints or streams.
+   */
+  error     String
+  createdAt DateTime       @default(now())
+
+  message Message @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@map("message_delivery_errors")
 }
 
 /**

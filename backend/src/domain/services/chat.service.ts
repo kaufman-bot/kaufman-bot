@@ -59,6 +59,10 @@ export class ChatService {
    * are excluded so the user never sees their own button clicks echoed
    * back. Marks all bot messages as read (the user is viewing them).
    * Returns an empty array when no conversation exists yet.
+   *
+   * Delivery-failure rows are joined so the mapper can flag failed
+   * deliveries with the sanitized `deliveryNotice` (design D13) — the raw
+   * technical text never reaches this user-facing contract.
    */
   async getHistory(user: User): Promise<ChatMessageDto[]> {
     const conversation = await this.prisma.conversation.findUnique({
@@ -69,6 +73,7 @@ export class ChatService {
           orderBy: { createdAt: 'asc' },
           include: {
             replyTo: { select: { id: true, senderRole: true, content: true } },
+            deliveryErrors: true,
           },
         },
       },

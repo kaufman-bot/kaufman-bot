@@ -25,6 +25,9 @@ const makePrismaMock = () => ({
     findUnique: vi.fn(),
     update: vi.fn().mockResolvedValue({}),
   },
+  messageDeliveryError: {
+    create: vi.fn().mockResolvedValue({}),
+  },
 });
 
 const makeSenderMock = (): TelegramSender & {
@@ -53,7 +56,10 @@ const makeChatEvent = (overrides: Partial<ChatEvent> = {}): ChatEvent => ({
 describe('TelegramBridgeService', () => {
   let prismaMock: ReturnType<typeof makePrismaMock>;
   let subject: Subject<ChatEvent>;
-  let chatEventsMock: { streamAll: ReturnType<typeof vi.fn> };
+  let chatEventsMock: {
+    streamAll: ReturnType<typeof vi.fn>;
+    publish: ReturnType<typeof vi.fn>;
+  };
   let chatServiceMock: {
     sendMessage: ReturnType<typeof vi.fn>;
     submitButtonCallback: ReturnType<typeof vi.fn>;
@@ -68,7 +74,10 @@ describe('TelegramBridgeService', () => {
   beforeEach(() => {
     prismaMock = makePrismaMock();
     subject = new Subject<ChatEvent>();
-    chatEventsMock = { streamAll: vi.fn(() => subject.asObservable()) };
+    chatEventsMock = {
+      streamAll: vi.fn(() => subject.asObservable()),
+      publish: vi.fn(),
+    };
     chatServiceMock = {
       sendMessage: vi.fn().mockResolvedValue({ id: 'msg-x' }),
       submitButtonCallback: vi.fn().mockResolvedValue({ id: 'msg-y' }),
@@ -362,6 +371,80 @@ describe('TelegramBridgeService', () => {
         '999',
         'Hello from bot',
         undefined,
+      );
+    });
+
+    it('records a MessageDeliveryError row and publishes a DELIVERY_ERROR event when Telegram rejects the send (design D13)', async () => {
+      senderMock.sendMessage.mockRejectedValue(
+        new Error('Bad Request: message text is empty'),
+      );
+
+      subject.next(makeChatEvent({ channel: 'TELEGRAM' }));
+      await new Promise((r) => setImmediate(r));
+
+      // The full technical text lands on the row for the operator console.
+      expect(prismaMock.messageDeliveryError.create).toHaveBeenCalledWith({
+        data: {
+          messageId: 'msg-1',
+          channel: 'TELEGRAM',
+          error: 'Bad Request: message text is empty',
+        },
+      });
+      // The failure is published back on the bus: kind DELIVERY_ERROR, null
+      // channel (never re-forwarded) and the error snapshot attached.
+      expect(chatEventsMock.publish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: 'conv-1',
+          messageId: 'msg-1',
+          kind: 'DELIVERY_ERROR',
+          channel: null,
+          deliveryError: {
+            channel: 'TELEGRAM',
+            error: 'Bad Request: message text is empty',
+            createdAt: expect.any(String),
+          },
+        }),
+      );
+    });
+
+    it('never re-processes DELIVERY_ERROR events (echo guard)', async () => {
+      subject.next(
+        makeChatEvent({
+          kind: 'DELIVERY_ERROR',
+          channel: null,
+          deliveryError: {
+            channel: 'TELEGRAM',
+            error: 'Bad Request: message text is empty',
+            createdAt: new Date().toISOString(),
+          },
+        }),
+      );
+      await new Promise((r) => setImmediate(r));
+
+      // The gate runs before any lookup or send.
+      expect(prismaMock.conversation.findUnique).not.toHaveBeenCalled();
+      expect(senderMock.sendMessage).not.toHaveBeenCalled();
+    });
+
+    it('still publishes the DELIVERY_ERROR event when recording the row fails (best effort)', async () => {
+      senderMock.sendMessage.mockRejectedValue(
+        new Error('Bad Request: message text is empty'),
+      );
+      prismaMock.messageDeliveryError.create.mockRejectedValue(
+        new Error('db unavailable'),
+      );
+
+      subject.next(makeChatEvent({ channel: 'TELEGRAM' }));
+      await new Promise((r) => setImmediate(r));
+
+      expect(chatEventsMock.publish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'DELIVERY_ERROR',
+          messageId: 'msg-1',
+          deliveryError: expect.objectContaining({
+            error: 'Bad Request: message text is empty',
+          }),
+        }),
       );
     });
   });

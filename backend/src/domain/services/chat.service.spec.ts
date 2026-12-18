@@ -1,5 +1,6 @@
 import { firstValueFrom, Subject, take, toArray } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { DELIVERY_FAILURE_NOTICE } from '../../constants/delivery.constants.js';
 import { AppError } from '../../errors/app-error.js';
 import { ERROR_CODES } from '../../errors/error-codes.js';
 import { ERROR_MESSAGES } from '../../errors/error-messages.js';
@@ -242,6 +243,81 @@ describe('ChatService', () => {
         senderRole: 'USER',
         content: 'question',
       });
+    });
+
+    it('sanitizes joined delivery failures into the friendly notice (design D13)', async () => {
+      prismaMock.conversationFindUnique.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+        messages: [
+          {
+            id: 'msg-1',
+            conversationId: 'conv-1',
+            senderRole: 'BOT',
+            kind: 'TEXT',
+            content: '',
+            buttons: [{ title: 'Да', callbackData: 'yes' }],
+            channel: 'TELEGRAM',
+            botName: 'Kaufman Bot',
+            operatorEmail: null,
+            readAt: null,
+            createdAt: new Date('2024-01-01'),
+            deliveryErrors: [
+              {
+                channel: 'TELEGRAM',
+                error: 'Bad Request: message text is empty',
+                createdAt: new Date('2024-01-01'),
+              },
+            ],
+          },
+        ],
+      });
+      prismaMock.messageUpdateMany.mockResolvedValue({ count: 0 });
+
+      const result = await service.getHistory(makeUser());
+
+      // The history join asks for the failure rows so the mapper can flag them.
+      expect(prismaMock.conversationFindUnique).toHaveBeenCalledWith(
+        expect.objectContaining({
+          include: {
+            messages: expect.objectContaining({
+              include: expect.objectContaining({ deliveryErrors: true }),
+            }),
+          },
+        }),
+      );
+      // The user learns THAT delivery failed, never HOW.
+      expect(result[0].deliveryNotice).toBe(DELIVERY_FAILURE_NOTICE);
+      expect(result[0].deliveryErrors).toEqual([]);
+      expect(JSON.stringify(result)).not.toContain('message text is empty');
+    });
+
+    it('keeps deliveryNotice null when every delivery succeeded', async () => {
+      prismaMock.conversationFindUnique.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+        messages: [
+          {
+            id: 'msg-1',
+            conversationId: 'conv-1',
+            senderRole: 'BOT',
+            kind: 'TEXT',
+            content: 'Delivered',
+            buttons: null,
+            channel: 'TELEGRAM',
+            botName: 'Kaufman Bot',
+            operatorEmail: null,
+            readAt: null,
+            createdAt: new Date('2024-01-01'),
+            deliveryErrors: [],
+          },
+        ],
+      });
+      prismaMock.messageUpdateMany.mockResolvedValue({ count: 0 });
+
+      const result = await service.getHistory(makeUser());
+
+      expect(result[0].deliveryNotice).toBeNull();
     });
   });
 
@@ -794,6 +870,70 @@ describe('ChatService', () => {
 
       const received = await collected;
       expect(received.map((e) => e.messageId)).toEqual(['msg-bot', 'msg-bot2']);
+    });
+
+    it('sanitizes DELIVERY_ERROR into the friendly notice and strips the raw payload (design D13)', async () => {
+      prismaMock.conversationFindUnique.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+      });
+
+      const stream$ = service.streamEvents(makeUser());
+      const collected = firstValueFrom(stream$.pipe(take(1), toArray()));
+
+      await new Promise((r) => setImmediate(r));
+
+      // A bus DELIVERY_ERROR carries the full technical snapshot — the user
+      // stream must never see it, only the friendly notice.
+      chatEventsMock.subject.next({
+        conversationId: 'conv-1',
+        messageId: 'msg-bot',
+        senderRole: 'BOT',
+        content: '',
+        createdAt: new Date().toISOString(),
+        kind: 'DELIVERY_ERROR',
+        buttons: null,
+        channel: null,
+        deliveryError: {
+          channel: 'TELEGRAM',
+          error: 'Bad Request: message text is empty',
+          createdAt: new Date().toISOString(),
+        },
+      });
+
+      const received = await collected;
+      expect(received).toHaveLength(1);
+      expect(received[0].messageId).toBe('msg-bot');
+      expect(received[0].deliveryNotice).toBe(DELIVERY_FAILURE_NOTICE);
+      // The raw snapshot is stripped by the mapper schema (not declared).
+      expect(received[0]).not.toHaveProperty('deliveryError');
+      expect(JSON.stringify(received)).not.toContain('message text is empty');
+    });
+
+    it('keeps deliveryNotice null on ordinary TEXT events', async () => {
+      prismaMock.conversationFindUnique.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+      });
+
+      const stream$ = service.streamEvents(makeUser());
+      const collected = firstValueFrom(stream$.pipe(take(1), toArray()));
+
+      await new Promise((r) => setImmediate(r));
+
+      chatEventsMock.subject.next({
+        conversationId: 'conv-1',
+        messageId: 'msg-bot',
+        senderRole: 'BOT',
+        content: 'hello',
+        createdAt: new Date().toISOString(),
+        kind: 'TEXT',
+        buttons: null,
+        channel: 'TELEGRAM',
+      });
+
+      const received = await collected;
+      expect(received[0].deliveryNotice).toBeNull();
     });
   });
 

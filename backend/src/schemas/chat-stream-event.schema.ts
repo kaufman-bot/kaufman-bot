@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DELIVERY_FAILURE_NOTICE } from '../constants/delivery.constants.js';
 import type { KeyboardButtonDto } from '../crud/dto/keyboard.dto.js';
 import { ChatStreamEventDto, MessageQuoteDto } from '../domain/dto/chat.dto.js';
 import { deriveDeliveredTo } from '../domain/services/message-channel.service.js';
@@ -8,6 +9,12 @@ import { deriveDeliveredTo } from '../domain/services/message-channel.service.js
  * /chat/stream. The full reply snapshot is stripped to the user-facing
  * {id, senderRole, content} quote, `deliveredTo` is derived from the
  * channel snapshot, and optional bus fields collapse to the DTO defaults.
+ *
+ * Delivery failures (design D13) are sanitized here: a DELIVERY_ERROR event
+ * reaches the user stream only as its message fields plus the friendly
+ * `deliveryNotice` — the raw `deliveryError` payload (technical text) is
+ * deliberately NOT declared in the input object, so Zod strips it before
+ * the DTO is built. Admins receive it via the mock-bot console stream.
  *
  * Mappers run on trusted internal data — a shape mismatch here is a
  * programming bug and surfaces as a `ZodError` (500 with server log via
@@ -21,6 +28,7 @@ export const chatStreamEventSchema = z
     senderRole: z.string(),
     content: z.string(),
     createdAt: z.string(),
+    kind: z.string().optional(),
     buttons: z.unknown().nullable().optional(),
     channel: z.string().nullable().optional(),
     botName: z.string().nullable().optional(),
@@ -58,6 +66,10 @@ export const chatStreamEventSchema = z
           (event.channel as 'WEB' | 'TELEGRAM' | null) ?? null,
           event.senderRole as 'USER' | 'BOT',
         ),
+        // Sanitized on purpose (design D13): the user stream learns that
+        // delivery failed, never how it failed technically.
+        deliveryNotice:
+          event.kind === 'DELIVERY_ERROR' ? DELIVERY_FAILURE_NOTICE : null,
         createdAt: event.createdAt,
       }),
   );

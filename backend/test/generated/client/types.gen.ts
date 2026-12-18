@@ -373,6 +373,21 @@ export type MessageQuoteDto = {
     content: string;
 };
 
+export type MessageDeliveryErrorDto = {
+    /**
+     * Transport the delivery failed on (the reply's channel snapshot target)
+     */
+    channel: 'WEB' | 'TELEGRAM';
+    /**
+     * Full technical error text (e.g. the Telegram API rejection message)
+     */
+    error: string;
+    /**
+     * When the failure was recorded
+     */
+    createdAt: string;
+};
+
 export type ChatMessageDto = {
     /**
      * Unique message identifier
@@ -414,6 +429,14 @@ export type ChatMessageDto = {
      * Channels the message was delivered to: USER messages carry the single channel they were written from; BOT replies carry both 'WEB' and 'TELEGRAM' when the reply also went to Telegram
      */
     deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+    /**
+     * Friendly notice shown to the end user when a transport failed to deliver this message (null when delivery succeeded or is unknown). Carries no technical details; populated for user-side reads.
+     */
+    deliveryNotice: string | null;
+    /**
+     * Full technical delivery-failure details (design D13). Populated only for admin-facing reads (mock-bot console history); empty for user-side reads.
+     */
+    deliveryErrors: Array<MessageDeliveryErrorDto>;
     /**
      * When the opposite side read the message (null if unread)
      */
@@ -485,6 +508,10 @@ export type ChatStreamEventDto = {
      * Channels the message was delivered to (see ChatMessageDto.deliveredTo)
      */
     deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+    /**
+     * Friendly notice rendered in the user's chat when a transport failed to deliver this message (design D13; null otherwise). The raw technical error text is intentionally stripped from user streams — admins see it in the mock-bot console instead.
+     */
+    deliveryNotice: string | null;
     /**
      * When the message was created
      */
@@ -602,6 +629,10 @@ export type MockBotStreamEventDto = {
      * Channels the message was delivered to (see ChatMessageDto.deliveredTo)
      */
     deliveredTo: Array<'WEB' | 'TELEGRAM'>;
+    /**
+     * Full technical detail of a failed delivery attempt (design D13): set only on delivery-failure events, where the rest of the payload describes the message whose delivery failed. Null on ordinary message events. Never sent to user-side streams.
+     */
+    deliveryError: MessageDeliveryErrorDto | null;
     /**
      * When the message was created
      */

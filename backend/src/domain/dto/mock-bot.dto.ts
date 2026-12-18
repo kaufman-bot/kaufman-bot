@@ -1,7 +1,7 @@
 import { ApiExtraModels, ApiProperty } from '@nestjs/swagger';
-import type { DeliveredTo } from './chat.dto.js';
-import { MessageQuoteDto } from './chat.dto.js';
 import { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
+import type { DeliveredTo } from './chat.dto.js';
+import { MessageDeliveryErrorDto, MessageQuoteDto } from './chat.dto.js';
 
 /**
  * Summary of a conversation for the mock-bot console list view. Includes
@@ -118,8 +118,12 @@ export class MockBotReplyRequestDto {
  * published here (kind=BUTTON) with the operator-visible `content` set to
  * the pressed `callbackData`. The console renders them as ordinary USER
  * messages so the operator sees the click without a page reload.
+ *
+ * Delivery failures (design D13) are published with the failed message's
+ * own fields plus `deliveryError` — the full technical text, admin-only;
+ * the console attaches it to the existing message row instead of appending.
  */
-@ApiExtraModels(KeyboardButtonDto, MessageQuoteDto)
+@ApiExtraModels(KeyboardButtonDto, MessageQuoteDto, MessageDeliveryErrorDto)
 export class MockBotStreamEventDto {
   @ApiProperty({ description: 'Unique message identifier' })
   messageId: string;
@@ -199,6 +203,17 @@ export class MockBotStreamEventDto {
   deliveredTo: DeliveredTo;
 
   @ApiProperty({
+    description:
+      'Full technical detail of a failed delivery attempt (design D13): ' +
+      'set only on delivery-failure events, where the rest of the payload ' +
+      'describes the message whose delivery failed. Null on ordinary ' +
+      'message events. Never sent to user-side streams.',
+    type: MessageDeliveryErrorDto,
+    nullable: true,
+  })
+  deliveryError: MessageDeliveryErrorDto | null;
+
+  @ApiProperty({
     description: 'When the message was created',
     format: 'date-time',
   })
@@ -226,6 +241,9 @@ export class MockBotStreamEventDto {
     }
     if (this.deliveredTo === undefined) {
       this.deliveredTo = ['WEB'];
+    }
+    if (this.deliveryError === undefined) {
+      this.deliveryError = null;
     }
   }
 }

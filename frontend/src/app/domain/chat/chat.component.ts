@@ -101,6 +101,9 @@ import {
               @if (channelBadge(msg); as badge) {
                 <span class="channel-badge">{{ badge }}</span>
               }
+              @if (msg.deliveryNotice) {
+                <span class="delivery-notice">{{ msg.deliveryNotice }}</span>
+              }
               <span class="time">{{ formatTime(msg.createdAt) }}</span>
             </div>
           }
@@ -268,6 +271,11 @@ import {
       .channel-badge {
         font-size: 0.7rem;
         opacity: 0.75;
+      }
+      .delivery-notice {
+        font-size: 0.8rem;
+        font-style: italic;
+        color: #b26a00;
       }
       .time {
         font-size: 0.7rem;
@@ -467,6 +475,19 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
 
   private handleStreamEvent(event: ChatStreamEvent): void {
     const current = this.chatService.messages();
+    // A delivery-failure event (design D13) describes an already-known bot
+    // message: the friendly notice is attached to the existing bubble, no
+    // new bubble is added. An event for a message the client does not have
+    // yet is dropped — the next history reload delivers the flagged row.
+    if (event.deliveryNotice) {
+      const idx = current.findIndex((m) => m.id === event.messageId);
+      if (idx >= 0) {
+        const next = [...current];
+        next[idx] = { ...next[idx], deliveryNotice: event.deliveryNotice };
+        this.chatService.messages.set(next);
+      }
+      return;
+    }
     // An edit event rewrites an existing bot message in place (design D12):
     // the bubble content is replaced by messageId, no new bubble is added.
     // An edit for a message the client does not have yet is dropped — the
@@ -496,6 +517,7 @@ export class ChatComponent implements OnInit, OnDestroy, AfterViewChecked {
       operatorEmail: event.operatorEmail ?? null,
       replyTo: event.replyTo ?? null,
       deliveredTo: event.deliveredTo ?? [],
+      deliveryNotice: event.deliveryNotice ?? null,
       readAt: null,
       createdAt: event.createdAt,
     };
