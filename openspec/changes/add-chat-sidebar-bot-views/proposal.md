@@ -27,7 +27,7 @@
 
 ## Impact
 
-- **Фронтенд**: `frontend/src/app/chat/chat.component.ts` (разметка/стили двухколоночного layout, состояние выбранного представления), `frontend/src/app/chat.service.ts` (клиентская фильтрация истории и SSE-событий по снимку канала), переиспользование `frontend/src/app/utils/message-identity.ts` (подписи «Telegram · <botName>», цвета по identity).
+- **Фронтенд**: `frontend/src/app/domain/chat/chat.component.ts` (разметка/стили двухколоночного layout, состояние выбранного представления), `frontend/src/app/domain/chat/chat.service.ts` (клиентская фильтрация истории и SSE-событий по снимку канала), новый модуль правил выборки `frontend/src/app/domain/chat/chat-views.ts`, переиспользование `frontend/src/app/utils/message-identity.ts` (подписи «Telegram · <botName>», цвета по identity). Пути актуализированы после рефакторинга crud→domain в part9 (чат переехал в `app/domain/chat/`).
 - **Бэкенд**: без изменений — эндпоинты `GET/POST /api/v1/chat/messages`, `POST /api/v1/chat/button-callbacks`, `GET /api/v1/chat/stream` и swagger.json не трогаются; регенерация SDK не требуется.
 - **Тесты**: unit-тесты `chat.component.spec.ts` и `chat.service.spec.ts` дополняются сценариями фильтрации; e2e бэкенда не затрагиваются.
 - **Документация**: frontend/README.md (страница чата получает сайдбар представлений).
