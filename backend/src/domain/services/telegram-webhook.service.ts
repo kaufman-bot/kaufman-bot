@@ -3,6 +3,7 @@ import { Bot } from 'grammy';
 import type { BotWebhookSyncPort } from '../../interfaces/bot-webhook-port.interface.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { DevTunnelService } from './dev-tunnel.service.js';
+import { createTelegramBot } from './telegram-bot.factory.js';
 
 /**
  * Infrastructure service responsible for registering and unregistering
@@ -108,6 +109,6 @@ export class TelegramWebhookService
    * mocking the grammy module itself.
    */
   protected createBot(token: string): Bot {
-    return new Bot(token);
+    return createTelegramBot(token);
   }
 }

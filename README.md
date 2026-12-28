@@ -393,6 +393,11 @@ MINIO_USE_SSL=false
 # каждом рестарте (tuna выдаёт новый хост).
 TELEGRAM_WEBHOOK_BASE_URL=
 
+# URL прокси для всех запросов к Telegram Bot API (вебхуки и исходящие
+# сообщения): http(s):// или socks4/socks5://, креды можно в URL
+# (http://user:pass@host:port). Пусто — прямое подключение.
+TELEGRAM_PROXY_URL=
+
 # Порт, куда форвардит dev-туннель (`tuna http ${DEV_TUNNEL_PORT}`), только dev.
 DEV_TUNNEL_PORT=4200
 ```

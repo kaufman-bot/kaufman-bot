@@ -41,9 +41,11 @@
     "@prisma/adapter-pg": "^7.10.0",
     "@prisma/client": "^7.10.0",
     "grammy": "^1.46.0",
+    "https-proxy-agent": "^9.1.1",
     "pg": "^8.23.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
+    "socks-proxy-agent": "^10.1.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -1,5 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { Bot, InlineKeyboard } from 'grammy';
+import { InlineKeyboard } from 'grammy';
 import type { Update } from 'grammy/types';
 import { Subscription } from 'rxjs';
 import { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
@@ -12,6 +12,7 @@ import type {
 import { ChatEventsService } from './chat-events.service.js';
 import { ChatService } from './chat.service.js';
 import { TelegramBindingService } from './telegram-binding.service.js';
+import { createTelegramBot } from './telegram-bot.factory.js';
 
 /** Telegram's hard limit on `callback_data` (bytes). */
 const TG_CALLBACK_DATA_MAX_BYTES = 64;
@@ -421,7 +422,7 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
    * `TelegramSender`.
    */
   protected createSender(token: string): TelegramSender {
-    const bot = new Bot(token);
+    const bot = createTelegramBot(token);
     return {
       async sendMessage(
         chatId: string,
