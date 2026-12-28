@@ -164,6 +164,62 @@ export class ChatService {
   }
 
   /**
+   * Delivers the main menu as a new BOT message without a user trigger —
+   * used after a successful Telegram binding (`/start <token>`, design D5).
+   * No operator and no outbox: the menu is built from the registered
+   * plugins, persisted with its button snapshot and channel snapshot, and
+   * published for the outgoing Telegram bridge to deliver.
+   */
+  async sendStartMenu(
+    user: User,
+    source: { channel: 'WEB' } | { channel: 'TELEGRAM'; botName: string } = {
+      channel: 'WEB',
+    },
+  ): Promise<ChatMessageDto> {
+    const menu = this.botPlugins.buildMainMenu(user);
+    const conversation = await this.prisma.conversation.upsert({
+      where: { userId: user.id },
+      update: {},
+      create: { userId: user.id },
+    });
+    const channel =
+      source.channel === 'TELEGRAM'
+        ? MessageChannel.TELEGRAM
+        : MessageChannel.WEB;
+    const botName = source.channel === 'TELEGRAM' ? source.botName : null;
+    const message = await this.prisma.message.create({
+      data: {
+        conversationId: conversation.id,
+        senderRole: MessageSenderRole.BOT,
+        kind: MessageKind.TEXT,
+        content: menu.text,
+        buttons: menu.buttons
+          ? (menu.buttons as unknown as object)
+          : undefined,
+        channel,
+        botName,
+        operatorEmail: null,
+      },
+    });
+    const dto = chatMessageSchema.parse(message);
+    this.chatEvents.publish(
+      chatEventSchema.parse({
+        conversationId: conversation.id,
+        messageId: message.id,
+        senderRole: MessageSenderRole.BOT,
+        content: message.content,
+        createdAt: dto.createdAt,
+        kind: 'TEXT',
+        buttons: message.buttons,
+        channel: message.channel ?? null,
+        botName: message.botName ?? null,
+        operatorEmail: message.operatorEmail ?? null,
+      }),
+    );
+    return dto;
+  }
+
+  /**
    * Handles a user pressing an inline keyboard button on a bot message.
    * Persists the payload as a USER message with `kind=BUTTON` — the
    * operator sees it in the console, the clicking user does NOT (see
