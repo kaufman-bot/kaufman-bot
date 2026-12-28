@@ -74,7 +74,7 @@ export class TelegramLoginService {
   private readonly statusSignal = signal<TelegramLoginAttemptStatus>('idle');
   private readonly errorSignal = signal<string | null>(null);
 
-  /** Whether a login-active AUTH bot is configured on the backend. */
+  /** Whether a login-active AUTH or MIXED bot is configured on the backend. */
   readonly enabled = computed(() => this.configSignal().enabled);
 
   /** Display name of the active login bot, when enabled. */

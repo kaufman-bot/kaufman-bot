@@ -19,9 +19,9 @@ const LOGIN_NOT_ELIGIBLE_MARKER = 'pluginType is AUTH';
 
 /** Russian explanation for rejecting an ineligible login bot. */
 export const LOGIN_NOT_ELIGIBLE_MESSAGE =
-  'Активным ботом для входа может быть только включённый бот типа AUTH с заполненным username.';
+  'Активным ботом для входа может быть только включённый бот типа AUTH или MIXED с заполненным username.';
 
-export type TelegramBotPluginType = 'CHAT' | 'AUTH';
+export type TelegramBotPluginType = 'CHAT' | 'AUTH' | 'MIXED';
 
 export interface TelegramBot {
   id: string;

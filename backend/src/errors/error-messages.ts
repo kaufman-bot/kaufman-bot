@@ -69,9 +69,10 @@ export const ERROR_MESSAGES = {
   TELEGRAM_BOT_USERNAME_TOO_LONG: (max: number) =>
     `Bot username exceeds ${max} characters`,
   TELEGRAM_BOT_SETTINGS_INVALID: 'settings must be a JSON object or null',
-  TELEGRAM_BOT_PLUGIN_TYPE_INVALID: 'pluginType must be one of: CHAT, AUTH',
+  TELEGRAM_BOT_PLUGIN_TYPE_INVALID:
+    'pluginType must be one of: CHAT, AUTH, MIXED',
   TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE:
-    'Bot can be login active only when pluginType is AUTH, isActive is true and botUsername is set',
+    'Bot can be login active only when pluginType is AUTH or MIXED, isActive is true and botUsername is set',
   // Users.
   USER_SELF_DELETE_FORBIDDEN: 'You cannot delete your own account',
   USER_NOT_FOUND: 'User not found',

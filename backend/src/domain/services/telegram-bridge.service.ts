@@ -289,7 +289,8 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
    * Processes a single Telegram update. Validates the webhook secret, ignores
    * updates for inactive bots, then routes by the bot's plugin type: `AUTH`
    * bots go to the registered plugin-type handler, `CHAT` bots keep the chat
-   * bridge logic below.
+   * bridge logic below, and `MIXED` bots serve chat updates while delegating
+   * `/start <payload>` login confirmations to the `AUTH` handler.
    *
    * @returns true when the update was handled (or validly ignored), false
    *   when the secret did not match (caller should return 403).
@@ -321,7 +322,8 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     // Inactive bot — ignore all updates.
     if (!bot.isActive) return true;
 
-    if (bot.pluginType !== 'CHAT') {
+    const isMixed = bot.pluginType === 'MIXED';
+    if (bot.pluginType !== 'CHAT' && !isMixed) {
       const handler = this.updateHandlers.find(
         (h) => h.pluginType === bot.pluginType,
       );
@@ -341,7 +343,7 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     }
 
     if (update.message?.text) {
-      await this.handleMessage(botId, update, bot.botToken, bot.name);
+      await this.handleMessage(botId, update, bot.botToken, bot.name, isMixed);
     } else if (update.callback_query) {
       await this.handleCallbackQuery(botId, update, bot.botToken, bot.name);
     }
@@ -354,9 +356,11 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     update: Update,
     botToken: string,
     botName: string,
+    mixed = false,
   ): Promise<void> {
     const message = update.message!;
-    const text = message.text!;
+    const rawText = message.text!;
+    const text = rawText.trim();
     const chatId = String(message.chat.id);
 
     // /start <token> — binding flow. An empty token (e.g. a stray trailing
@@ -381,6 +385,26 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
           }
           return;
         }
+        if (mixed) {
+          // A MIXED bot uses `/start <payload>` both for chat binding tokens
+          // and for browser login hashes: a payload that is not a valid
+          // binding token is confirmed by the AUTH handler.
+          const authHandler = this.updateHandlers.find(
+            (h) => h.pluginType === 'AUTH',
+          );
+          if (authHandler) {
+            await authHandler.handle({
+              botId,
+              botToken,
+              botName,
+              update,
+            });
+            return;
+          }
+          this.logger.warn(
+            `No AUTH update handler registered for MIXED bot ${botId}`,
+          );
+        }
         const sender = this.senderRegistry.getOrCreateSender(botId, botToken);
         await sender
           .sendMessage(chatId, '⚠️ Invalid or expired token.')
@@ -397,7 +421,7 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
 
     const sender = this.senderRegistry.getOrCreateSender(botId, botToken);
     await this.chatService
-      .sendMessage(user, text, {
+      .sendMessage(user, rawText, {
         channel: 'TELEGRAM',
         botName,
         telegramMessageId: message.message_id,

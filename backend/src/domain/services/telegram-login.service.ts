@@ -250,7 +250,7 @@ export class TelegramLoginService {
       where: {
         isLoginActive: true,
         isActive: true,
-        pluginType: 'AUTH',
+        pluginType: { in: ['AUTH', 'MIXED'] },
         botUsername: { not: null },
       },
       select: { id: true, name: true, botUsername: true },

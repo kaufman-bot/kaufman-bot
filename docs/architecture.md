@@ -227,7 +227,7 @@ await app.listen(process.env.PORT ?? 3000);
 | `/api/v1/mock-bot/presets*`                                                    | CRUD button-presets с owner-scope                             |
 | `/api/v1/telegram/bots*`                                                       | CRUD Telegram-ботов с owner-scope                             |
 | `/api/v1/admin/users/:id/telegram-target`                                      | Назначение/сброс цели транспорта (ADMIN)                      |
-| `/api/v1/telegram/launch`                                                      | Deep-link привязки (AUTH, возвращает url+token)               |
+| `/api/v1/telegram/launch`                                                      | Deep-link привязки из «Профиля» (AUTH, возвращает url+token)  |
 | `/api/telegram/webhook/:botId`                                                 | Публичный приём Telegram-обновлений (VERSION_NEUTRAL)         |
 | `/swagger`                                                                     | Swagger UI (без `/api/v1`)                                    |
 | `/api/v1/taxi/cities`, `taxi/services`, `taxi/dynamic-steps*`, `taxi/drivers*` | Справочники такси, шаги визарда и водители с машинами (ADMIN) |
@@ -324,7 +324,7 @@ e2e-тесты (ActivityHelper поверх SDK)
 | `Message`              | `conversationId`, `senderRole` (`USER`/`BOT`), `kind` (`TEXT`/`BUTTON`), `content`, **`buttons: Json?`**, **снимок канала `channel`/`botName`/`operatorEmail`**, `readAt?`                                                                                                                                                          |
 | `BotPluginTask`        | Outbox-строка: `messageId` unique, `status` enum `PENDING`/`PROCESSING`/`DONE`, индекс `[status, updatedAt]`                                                                                                                                                                                                                        |
 | `ButtonPreset`         | `ownerId` FK, `name`, `buttons: Json` — набор inline-кнопок, принадлежащий ADMIN-пользователю                                                                                                                                                                                                                                       |
-| `TelegramBot`          | `ownerId` FK → User (`onDelete: Cascade`), `name`, `botToken`, `botUsername?`, `isActive`, **`pluginType`** (`CHAT`/`AUTH`, default `CHAT`), **`isLoginActive`** (default `false`, индекс — не более одного активного для входа бота в системе), `webhookSecret` (cuid), `settings: Json?` — Telegram-бот оператора                 |
+| `TelegramBot`          | `ownerId` FK → User (`onDelete: Cascade`), `name`, `botToken`, `botUsername?`, `isActive`, **`pluginType`** (`CHAT`/`AUTH`/`MIXED`, default `CHAT`), **`isLoginActive`** (default `false`, индекс — не более одного активного для входа бота в системе), `webhookSecret` (cuid), `settings: Json?` — Telegram-бот оператора         |
 | `TelegramLoginSession` | `hash` unique (SHA-256 дайджест сырого одноразового хэша), FK → бот (`onDelete: Cascade`), `status` (`PENDING`/`CONFIRMED`/`CONSUMED`; `EXPIRED` вычисляется по `expiresAt`), `expiresAt`, `userId?`, `apiKeyId?` (`SetNull`), `confirmedAt?`, `consumedAt?` — браузерная сессия входа через Telegram                               |
 | `TelegramAuthIdentity` | `telegramUserId` unique, FK → `User` (`onDelete: Cascade`), индекс по `userId` — связь Telegram-аккаунта с пользователем сайта                                                                                                                                                                                                      |
 | `TelegramBindingToken` | `token` unique (крипто-случайный), `userId`, `telegramBotId`, `expiresAt`, `usedAt?` — одноразовый токен привязки chat                                                                                                                                                                                                              |
@@ -413,7 +413,7 @@ e2e-тесты (ActivityHelper поверх SDK)
 Поток `dispatchAndReply(conversationId, user, content, messageId, kind)`:
 
 1. `prisma.botPluginTask.updateMany({ messageId, status: PENDING }` →
-PROCESSING)` — cluster-safe захват; `count === 0` → задача уже занята.
+   PROCESSING)`— cluster-safe захват;`count === 0` → задача уже занята.
 2. Перехват главного меню **до выбора плагина**: текстовый `/start` (trim, без
    учёта регистра) → новая реплика меню; кнопка `menu:home` → та же реплика с
    `editLast: true`; кнопка `menu:open:<name>` → `menu.open({ user })`
@@ -599,19 +599,20 @@ toggle услуг, «Готово», подтверждение) помечен�
 **Типы плагинов бота и активный бот для входа:**
 
 - `TelegramBot.pluginType` делит ботов на `CHAT` (обычный чат-бот,
-  обрабатывается мостом) и `AUTH` (бот-авторизатор для входа через Telegram).
+  обрабатывается мостом), `AUTH` (бот-авторизатор для входа через Telegram) и
+  `MIXED` (тот же бот обслуживает и обычный чат, и вход через Telegram).
   Новые и существующие до миграции боты получают `CHAT` по умолчанию.
 - `TelegramBot.isLoginActive` отмечает единственного активного бота для входа.
-  Установить `true` можно только боту с `pluginType=AUTH`, `isActive=true` и
-  непустым `botUsername`; иначе CRUD отвечает `400` без изменений. Включение
-  выполняется в транзакции: сброс `isLoginActive=false` у всех остальных ботов
-  и обновление целевого.
+  Установить `true` можно только боту с `pluginType=AUTH` или `MIXED`,
+  `isActive=true` и непустым `botUsername`; иначе CRUD отвечает `400` без
+  изменений. Включение выполняется в транзакции: сброс `isLoginActive=false` у
+  всех остальных ботов и обновление целевого.
 - При выключении бота (`isActive=false`), смене типа на `CHAT`, очистке
   `botUsername` признак `isLoginActive` сбрасывается автоматически; удаление
   активного бота просто убирает строку. Публичный выбор активного бота для
-  входа: `isLoginActive=true AND isActive=true AND pluginType=AUTH AND botUsername IS NOT NULL`.
+  входа: `isLoginActive=true AND isActive=true AND pluginType IN (AUTH, MIXED) AND botUsername IS NOT NULL`.
 
-**Вход через Telegram (`AUTH`-бот):**
+**Вход через Telegram (`AUTH`/`MIXED`-бот):**
 
 - Публичные эндпоинты без `ApiKeyGuard` (`TelegramLoginController`):
   `GET /api/v1/auth/telegram` (доступность и данные активного бота),
@@ -622,7 +623,9 @@ toggle услуг, «Готово», подтверждение) помечен�
   одноразовой выдачей секрета `apiKey` через атомарный перевод в `CONSUMED`/
   `CONSUMED`/вычисляемый `EXPIRED`; `404` для неизвестного хэша).
 - `TelegramAuthPlugin` (`domain/plugins/auth/telegram-auth.plugin.ts`)
-  обрабатывает `/start <хэш>` через `TelegramLoginService.confirmLogin`: в
+  обрабатывает `/start <хэш>` (для `AUTH`-бота — все обновления, для `MIXED` —
+  только `/start <payload>`, не распознанный как токен привязки чата) через
+  `TelegramLoginService.confirmLogin`: в
   одной транзакции сессия `PENDING → CONFIRMED`, поиск/создание
   `TelegramAuthIdentity` и активного пользователя `USER`
   (`telegram-<id>@telegram.local`, случайный пароль), выпуск ключа
@@ -645,8 +648,11 @@ toggle услуг, «Готово», подтверждение) помечен�
   Telegram вебхуки не «отвалятся» при переходе API на v2.
 - После проверки секрета и `isActive` мост маршрутизирует обновление по
   `pluginType`: `AUTH` уходит обработчику из токена
-  `TELEGRAM_BOT_UPDATE_HANDLERS` (`TelegramAuthPlugin`), `CHAT` остаётся на
-  существующей логике сообщений/callback без изменений.
+  `TELEGRAM_BOT_UPDATE_HANDLERS` (`TelegramAuthPlugin`); `CHAT` остаётся на
+  существующей логике сообщений/callback без изменений; `MIXED` обрабатывается
+  чат-мостом как `CHAT`, но `/start <payload>`, не являющийся валидным токеном
+  привязки чата, передаётся в `AUTH`-обработчик (подтверждение входа или его
+  подсказка).
 
 **Исходящие (BOT → Telegram):**
 
@@ -674,7 +680,7 @@ toggle услуг, «Готово», подтверждение) помечен�
 
 - `/start <token>` → `TelegramBindingService.consumeToken(token, chatId)` →
   `user.telegramChatId = chatId`, затем `ChatService.sendStartMenu(user,
-  { channel: 'TELEGRAM', botName })` — стартовое главное меню (описание +
+{ channel: 'TELEGRAM', botName })` — стартовое главное меню (описание +
   кнопки плагинов) сохраняется BOT-сообщением и уходит в Telegram по
   исходящей подписке вместо прежнего текста «Chat linked successfully!»;
   невалидный/истёкший токен → `⚠️ Invalid or expired token.` без меню.
@@ -719,16 +725,18 @@ Standalone-компоненты + `signal()` + `@if/@for`-контроль. Ко
   `sdk-client.ts` (клиент с x-api-key и 401→expire) и `sdk-error.ts`
   (`unwrap` → `TaxiApiError` с человекочитаемым русским сообщением).
 - **`src/app/domain/`** — доменные экраны: `chat/`, `dashboard/`, `login/`,
-  `mock-bot/`, `taxi/` (страницы orders/prices, `taxi-pricing.service.ts`,
-  `taxi-orders.service.ts`). Домен переиспользует `crud/sdk-*` — правило
+  `profile/`, `mock-bot/`, `taxi/` (страницы orders/prices,
+  `taxi-pricing.service.ts`, `taxi-orders.service.ts`). Страница `/profile`
+  показывает данные аккаунта и кнопку «Привязать Telegram» (запускает
+  `POST /api/v1/telegram/launch`). Домен переиспользует `crud/sdk-*` — правило
   «domain → crud разрешён, crud → domain запрещено» то же, что на бэкенде.
 
 Ключевые места:
 
 - [`frontend/src/app/app.routes.ts`](../frontend/src/app/app.routes.ts) —
-  `/login`, `/chat`, `/mock-bot`, `/telegram-bots`, `/taxi` (админ-раздел
-  такси: layout-шелл под `requireAdminGuard` + семь lazy-дочерних страниц),
-  дашборд под `requireAuthGuard`.
+  `/login`, `/chat`, `/profile`, `/mock-bot`, `/telegram-bots`, `/taxi`
+  (админ-раздел такси: layout-шелл под `requireAdminGuard` + семь
+  lazy-дочерних страниц), дашборд под `requireAuthGuard`.
 - `SessionService` — signal + `localStorage`; `restore()` (идемпотентный,
   вызывается из `provideAppInitializer`, а не из конструктора —
   см. [http-in-constructor-interceptor-cycle](pitfalls.md#http-in-constructor-interceptor-cycle))

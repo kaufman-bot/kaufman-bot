@@ -20,6 +20,11 @@
 
 - [x] 4.1 Пересобрать Swagger и SDK (`cd backend && npm run generate:openapi-ts` на запущенном бэкенде), прогнать полный набор проверок бэкенда (`npm run lint && npm run build && npm test && npm run test:e2e`) и фронтенда (`npm test -- --runInBand && npm run lint && npm run build`), проверить сквозной сценарий на запущенном приложении: админ создаёт AUTH-бота, включает его активным для входа, публичная конфигурация возвращает `enabled: true`, создание сессии отдаёт deep-link, подтверждение хэша через вебхук выдаёт рабочий ключ один раз, кнопка «Войти с помощью Telegram» видна в навигации и выполняет вход; убедиться, что `README.md` и `docs/architecture.md` отражают новую возможность и ограничение по rate limiting, а e2e-фикстуры не затрагивают данные засиженного админа.
 
+## 5. Миксованный режим бота (MIXED)
+
+- [x] 5.1 Добавить значение `MIXED` в enum `TelegramBotPluginType` (Prisma-схема + миграция `20261228140000_add_mixed_bot_plugin_type`, клиент сгенерирован); расширить Zod-схему `bot-plugin-type.schema.ts`, DTO/Swagger, тексты ошибок (`TELEGRAM_BOT_PLUGIN_TYPE_INVALID`, `TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE`), проверку допустимости активного бота для входа (`AUTH` или `MIXED`) в `TelegramBotsService` и публичный выбор активного бота в `TelegramLoginService` (`pluginType IN (AUTH, MIXED)`); в `TelegramBridgeService` направлять `MIXED` в чат-мост, а `/start <payload>`, не являющийся валидным токеном привязки чата, делегировать `AUTH`-обработчику (`TelegramAuthPlugin`).
+- [x] 5.2 Добавить `MIXED` в админку Telegram-ботов (тип, option select «MIXED — чат и авторизация», сообщение о недопустимости активного бота), обновить backend unit/e2e-тесты (мост, сервисы ботов и логина, `telegram-bots.e2e-spec.ts`, `telegram-login.e2e-spec.ts`) и frontend Jest-спеки, обновить `README.md`, `backend/README.md`, `docs/architecture.md`, `frontend/README.md` и дельта-спеки OpenSpec.
+
 ## Workflow follow-up
 
 - Archive the change after the project's review requirements are satisfied.

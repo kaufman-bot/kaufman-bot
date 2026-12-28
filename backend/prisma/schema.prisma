@@ -52,11 +52,13 @@ enum BotPluginTaskStatus {
 
 /**
  * Routing kind of a Telegram bot: CHAT is the ordinary conversation bot,
- * AUTH is the login bot that confirms browser login hashes (`/start <hash>`).
+ * AUTH is the login bot that confirms browser login hashes (`/start <hash>`),
+ * MIXED serves both chat updates and login confirmations on the same bot.
  */
 enum TelegramBotPluginType {
   CHAT
   AUTH
+  MIXED
 }
 
 /**

@@ -65,7 +65,7 @@ infrastructure at the `app/` root (`app.component` with the navbar,
   `telegram-bots-admin/`, the taxi dictionary pages + layout shell in
   `taxi/`, and the generated-SDK helpers (`sdk-client.ts`, `sdk-error.ts`).
 - `domain/` — business-logic screens: `chat/`, `mock-bot/`, `dashboard/`,
-  `login/`, and the taxi use-case pages + services in `taxi/` (orders,
+  `login/`, `profile/`, and the taxi use-case pages + services in `taxi/` (orders,
   price matrix with auto-calc).
 
 Dependency rule: **crud → domain is forbidden; domain → crud is allowed** —
@@ -101,13 +101,13 @@ Jest-спеки (`telegram-login.service.spec.ts`, `navbar.component.spec.ts`,
 (`/telegram-bots`) в форме создания/редактирования и в таблице доступны
 новые поля:
 
-- `pluginType` — select `CHAT` (обычный чат-бот) или `AUTH` (бот авторизации,
-  обслуживает вход через Telegram);
+- `pluginType` — select `CHAT` (обычный чат-бот), `AUTH` (бот авторизации,
+  обслуживает вход через Telegram) или `MIXED` (чат и авторизация одновременно);
 - `isLoginActive` — чекбокс «Активный бот для входа» в форме и одноимённая
   колонка-чекбокс в таблице. После успешного сохранения список перезагружается
   с бэкенда, поэтому автоматический сброс признака у другого бота сразу виден;
-  если бэкенд отклонил включение (например, бот не `AUTH`, выключен или без
-  `username`), чекбокс в таблице возвращается в прежнее состояние и под
+  если бэкенд отклонил включение (например, бот не `AUTH`/`MIXED`, выключен или
+  без `username`), чекбокс в таблице возвращается в прежнее состояние и под
   таблицей показывается понятное сообщение об ошибке.
 
 Сервис [`TelegramBotsSource`](src/app/crud/telegram-bots-admin.service.ts)
@@ -115,6 +115,19 @@ Jest-спеки (`telegram-login.service.spec.ts`, `navbar.component.spec.ts`,
 допустимости активного бота для входа в русское пояснение. Jest-спеки
 `telegram-bots-admin.component.spec.ts` и `telegram-bots-admin.service.spec.ts`
 покрывают колонки, переключатель, автосброс, ошибку и отправляемые поля.
+
+## Профиль
+
+Раздел [`/profile`](src/app/domain/profile/profile.component.ts) доступен
+авторизованному пользователю по ссылке «Профиль» в навбаре (под
+`requireAuthGuard`). Он показывает e-mail, роль и назначенного Telegram-бота
+(или мок-сервер). Кнопка «Привязать Telegram» выполняет ту же логику, что
+раньше кнопка «Запустить телеграм бота» в навбаре: `POST /api/v1/telegram/launch`
+создаёт одноразовый deep-link и открывает `t.me/<bot>?start=<token>` для
+привязки чата к аккаунту. Если пользователю не назначен Telegram-бот, кнопка
+неактивна и показывается пояснение. Jest-спека
+`domain/profile/profile.component.spec.ts` покрывает отображение данных,
+запуск привязки и недоступность кнопки для мок-цели.
 
 ## Chat UI: badges, quotes and identity colors
 

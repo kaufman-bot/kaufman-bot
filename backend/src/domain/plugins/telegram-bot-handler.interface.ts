@@ -3,9 +3,9 @@ import type { TelegramBotPluginType } from '../../generated/prisma/client.js';
 
 /**
  * Provider token collecting every registered handler for a Telegram bot
- * plugin type. The chat bridge itself implements the `CHAT` path; other
- * plugin types (currently `AUTH`) are handled by services registered under
- * this token in `AppModule`.
+ * plugin type. The chat bridge itself implements the `CHAT` path and the
+ * chat part of `MIXED`; `AUTH` (and the login confirmation of `MIXED`) is
+ * handled by services registered under this token in `AppModule`.
  */
 export const TELEGRAM_BOT_UPDATE_HANDLERS = Symbol(
   'TELEGRAM_BOT_UPDATE_HANDLERS',

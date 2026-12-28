@@ -36,12 +36,12 @@ async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 }
 
 /**
- * Handler for updates sent to `AUTH` (login) bots. `/start <hash>` confirms
- * the browser login session through `TelegramLoginService` and replies with
- * success/error; any other text or a button press gets a short hint. Responses
- * are best-effort and time-limited — a Telegram delivery failure never fails
- * or rolls back an already confirmed login. Chat services and content plugins
- * are not involved.
+ * Handler for updates sent to `AUTH` (login) bots and for `/start <hash>`
+ * confirmations of `MIXED` bots. `/start <hash>` confirms the browser login
+ * session through `TelegramLoginService` and replies with success/error; any
+ * other text or a button press gets a short hint. Responses are best-effort
+ * and time-limited — a Telegram delivery failure never fails or rolls back an
+ * already confirmed login. Chat services and content plugins are not involved.
  */
 @Injectable()
 export class TelegramAuthPlugin implements TelegramBotUpdateHandler {

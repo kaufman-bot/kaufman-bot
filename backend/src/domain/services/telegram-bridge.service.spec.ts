@@ -620,6 +620,136 @@ describe('TelegramBridgeService', () => {
         expect(authHandlerMock.handle).not.toHaveBeenCalled();
         expect(chatServiceMock.sendMessage).toHaveBeenCalledTimes(1);
       });
+
+      describe('MIXED bots', () => {
+        const mixedBot = {
+          id: 'bot-mixed',
+          name: 'Mixed Bot',
+          webhookSecret: validSecret,
+          isActive: true,
+          botToken: 'mixed-token',
+          pluginType: 'MIXED',
+        };
+
+        it('routes regular text to the chat bridge without calling the AUTH handler', async () => {
+          prismaMock.telegramBot.findUnique.mockResolvedValue(mixedBot);
+          prismaMock.user.findFirst.mockResolvedValue({
+            id: 'user-1',
+            telegramBotId: 'bot-mixed',
+            telegramChatId: '12345',
+          });
+
+          await service.handleUpdate(
+            'bot-mixed',
+            {
+              message: { text: 'hello', chat: { id: 12345 }, message_id: 1 },
+            } as any,
+            validSecret,
+          );
+
+          expect(authHandlerMock.handle).not.toHaveBeenCalled();
+          expect(chatServiceMock.sendMessage).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'user-1' }),
+            'hello',
+            expect.objectContaining({
+              channel: 'TELEGRAM',
+              botName: 'Mixed Bot',
+              telegramMessageId: 1,
+            }),
+          );
+        });
+
+        it('binds a chat token without involving the AUTH handler', async () => {
+          prismaMock.telegramBot.findUnique.mockResolvedValue(mixedBot);
+          bindingMock.consumeToken.mockResolvedValue(true);
+          const boundUser = {
+            id: 'user-1',
+            telegramBotId: 'bot-mixed',
+            telegramChatId: '500',
+          };
+          prismaMock.user.findFirst.mockResolvedValue(boundUser);
+
+          await service.handleUpdate(
+            'bot-mixed',
+            {
+              message: { text: '/start binding-token', chat: { id: 500 } },
+            } as any,
+            validSecret,
+          );
+
+          expect(bindingMock.consumeToken).toHaveBeenCalledWith(
+            'binding-token',
+            '500',
+          );
+          expect(authHandlerMock.handle).not.toHaveBeenCalled();
+          expect(chatServiceMock.sendStartMenu).toHaveBeenCalledWith(
+            boundUser,
+            {
+              channel: 'TELEGRAM',
+              botName: 'Mixed Bot',
+            },
+          );
+        });
+
+        it('delegates a non-binding /start payload to the AUTH handler', async () => {
+          prismaMock.telegramBot.findUnique.mockResolvedValue(mixedBot);
+          bindingMock.consumeToken.mockResolvedValue(false);
+          const update = {
+            message: {
+              text: '/start login-hash',
+              chat: { id: 500 },
+              from: { id: 500 },
+            },
+          } as any;
+
+          await service.handleUpdate('bot-mixed', update, validSecret);
+
+          expect(bindingMock.consumeToken).toHaveBeenCalledWith(
+            'login-hash',
+            '500',
+          );
+          expect(authHandlerMock.handle).toHaveBeenCalledWith({
+            botId: 'bot-mixed',
+            botToken: 'mixed-token',
+            botName: 'Mixed Bot',
+            update,
+          });
+          expect(chatServiceMock.sendMessage).not.toHaveBeenCalled();
+          expect(chatServiceMock.sendStartMenu).not.toHaveBeenCalled();
+        });
+
+        it('routes callback queries to the chat bridge', async () => {
+          prismaMock.telegramBot.findUnique.mockResolvedValue(mixedBot);
+          prismaMock.user.findFirst.mockResolvedValue({
+            id: 'user-1',
+            telegramBotId: 'bot-mixed',
+            telegramChatId: '12345',
+          });
+
+          await service.handleUpdate(
+            'bot-mixed',
+            {
+              callback_query: {
+                id: 'cb-1',
+                data: 'action:go',
+                message: { chat: { id: 12345 }, message_id: 9 },
+              },
+            } as any,
+            validSecret,
+          );
+
+          expect(authHandlerMock.handle).not.toHaveBeenCalled();
+          expect(senderMock.answerCallbackQuery).toHaveBeenCalledWith('cb-1');
+          expect(chatServiceMock.submitButtonCallback).toHaveBeenCalledWith(
+            expect.objectContaining({ id: 'user-1' }),
+            { callbackData: 'action:go' },
+            expect.objectContaining({
+              channel: 'TELEGRAM',
+              botName: 'Mixed Bot',
+            }),
+          );
+        });
+      });
     });
 
     describe('/start <token>', () => {

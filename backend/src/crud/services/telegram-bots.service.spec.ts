@@ -282,6 +282,25 @@ describe('TelegramBotsService', () => {
       expect(result.isLoginActive).toBe(false);
     });
 
+    it('creates a MIXED bot with the requested pluginType', async () => {
+      prisma.create.mockResolvedValue(
+        baseRow({ pluginType: 'MIXED', isLoginActive: false }),
+      );
+
+      const result = await service.create('admin-1', {
+        name: 'Mixed bot',
+        botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+        botUsername: 'mixed_bot',
+        pluginType: 'MIXED',
+      });
+
+      expect(prisma.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ pluginType: 'MIXED' }),
+      });
+      expect(result.pluginType).toBe('MIXED');
+      expect(result.isLoginActive).toBe(false);
+    });
+
     it('rejects an invalid pluginType on create without touching storage', async () => {
       await expectDomainError(
         service.create('admin-1', {
@@ -358,6 +377,29 @@ describe('TelegramBotsService', () => {
       expect(prisma.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           pluginType: 'AUTH',
+          isLoginActive: true,
+        }),
+      });
+      expect(result.isLoginActive).toBe(true);
+    });
+
+    it('allows login active create for an active MIXED bot with username', async () => {
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+      prisma.create.mockResolvedValue(
+        baseRow({ pluginType: 'MIXED', isLoginActive: true }),
+      );
+
+      const result = await service.create('admin-1', {
+        name: 'Mixed login bot',
+        botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+        botUsername: 'mixed_login_bot',
+        pluginType: 'MIXED',
+        isLoginActive: true,
+      });
+
+      expect(prisma.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          pluginType: 'MIXED',
           isLoginActive: true,
         }),
       });

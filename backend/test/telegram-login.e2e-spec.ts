@@ -27,7 +27,7 @@ import { messageOf } from './utils/api-result.js';
 describe('Telegram login (e2e, running backend)', () => {
   /** Seeded ADMIN — only for register / promote / remove. */
   const admin = new ActivityHelper();
-  /** Test-owned ADMIN — owns the AUTH bot. */
+  /** Test-owned ADMIN — owns the login bot. */
   const adminA = new ActivityHelper();
   /** Anonymous client for the public login endpoints. */
   const anon = new ActivityHelper();
@@ -131,7 +131,7 @@ describe('Telegram login (e2e, running backend)', () => {
         connectionString: process.env['DATABASE_URL']!,
       }),
     });
-    // Read-only lookup of the webhook secret of the test-spawned AUTH bot.
+    // Read-only lookup of the webhook secret of the test-spawned login bot.
     const botRow = await prisma.telegramBot.findUnique({
       where: { id: botId },
       select: { webhookSecret: true },
@@ -250,6 +250,31 @@ describe('Telegram login (e2e, running backend)', () => {
       `telegram-${telegramUserId}@telegram.local`,
     );
     expect(createdLoginUsers).toContain(profile.user.id);
+  }, 15_000);
+
+  it('serves login through an active MIXED bot', async () => {
+    const moved = await adminA.sdk.telegramBotsControllerUpdateV1({
+      path: { id: botId },
+      body: { pluginType: 'MIXED' } as any,
+    });
+    expect(moved.response?.status).toBe(200);
+    const movedBot = moved.data as TelegramBotDto;
+    expect(movedBot.pluginType).toBe('MIXED');
+    expect(movedBot.isLoginActive).toBe(true);
+
+    const config = await anon.sdk.telegramLoginControllerConfigV1();
+    expect(config.response?.status).toBe(200);
+    expect((config.data as TelegramLoginConfigDto).enabled).toBe(true);
+    expect((config.data as TelegramLoginConfigDto).botUsername).toBe(
+      botUsername,
+    );
+
+    const created = await createSession();
+    const webhook = await postWebhook(startUpdate(created.hash), webhookSecret);
+    expect(webhook.status).toBe(200);
+    const confirmed = await pollStatus(created.hash);
+    expect(confirmed.status).toBe('CONFIRMED');
+    expect(typeof confirmed.apiKey).toBe('string');
   }, 15_000);
 
   it('rejects a webhook without the valid secret before handling the update', async () => {

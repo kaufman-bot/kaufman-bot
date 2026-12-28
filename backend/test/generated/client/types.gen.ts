@@ -714,9 +714,9 @@ export type CreateTelegramBotRequestDto = {
     /**
      * Bot plugin routing kind (defaults to CHAT)
      */
-    pluginType?: 'CHAT' | 'AUTH';
+    pluginType?: 'CHAT' | 'AUTH' | 'MIXED';
     /**
-     * Make this bot the active login bot (requires pluginType AUTH, isActive true and botUsername)
+     * Make this bot the active login bot (requires pluginType AUTH or MIXED, isActive true and botUsername)
      */
     isLoginActive?: boolean;
 };
@@ -743,9 +743,9 @@ export type TelegramBotDto = {
      */
     isActive: boolean;
     /**
-     * Bot plugin routing kind: CHAT is the ordinary conversation bot, AUTH is the login bot
+     * Bot plugin routing kind: CHAT is the ordinary conversation bot, AUTH is the login bot, MIXED handles both chat and login
      */
-    pluginType: 'CHAT' | 'AUTH';
+    pluginType: 'CHAT' | 'AUTH' | 'MIXED';
     /**
      * Whether this bot is the single active bot used to log in via Telegram
      */
@@ -781,7 +781,7 @@ export type UpdateTelegramBotRequestDto = {
         [key: string]: unknown;
     } | null;
     isActive?: boolean;
-    pluginType?: 'CHAT' | 'AUTH';
+    pluginType?: 'CHAT' | 'AUTH' | 'MIXED';
     isLoginActive?: boolean;
 };
 

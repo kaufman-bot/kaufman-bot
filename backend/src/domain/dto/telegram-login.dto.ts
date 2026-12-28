@@ -2,7 +2,7 @@ import { ApiProperty } from '@nestjs/swagger';
 
 /**
  * Public availability of Telegram login: `enabled` is true only when an
- * active AUTH bot with a username is flagged as the single login bot.
+ * active AUTH or MIXED bot with a username is flagged as the single login bot.
  */
 export class TelegramLoginConfigDto {
   @ApiProperty({

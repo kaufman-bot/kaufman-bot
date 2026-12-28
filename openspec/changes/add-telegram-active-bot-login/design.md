@@ -15,7 +15,7 @@
 
 **Goals:**
 
-- Ввести тип плагина бота (`CHAT`/`AUTH`) как расширяемую ось маршрутизации обновлений Telegram и новый доменный плагин авторизации для `AUTH`.
+- Ввести тип плагина бота (`CHAT`/`AUTH`/`MIXED`) как расширяемую ось маршрутизации обновлений Telegram и новый доменный плагин авторизации для `AUTH` (и login-команд `MIXED`).
 - Гарантировать инвариант «не более одного активного бота для входа» на уровне БД-операций сервиса и атомарность подтверждения входа (сессия + пользователь + API-ключ).
 - Дать публичный, не требующий API-ключа, но безопасный одноразовый обмен: браузерный хэш → подтверждение в Telegram → выдача ключа ровно один раз.
 - Органично встроить кнопку входа в существующие навбар/страницу входа/админку без изменения текущего API-key входа.
@@ -33,7 +33,7 @@
 
 Добавляем в `backend/prisma/schema.prisma`:
 
-- enum `TelegramBotPluginType { CHAT AUTH }`;
+- enum `TelegramBotPluginType { CHAT AUTH MIXED }`;
 - у `TelegramBot` поля `pluginType TelegramBotPluginType @default(CHAT)` и `isLoginActive Boolean @default(false)` + индекс `@@index([isLoginActive])`;
 - enum `TelegramLoginSessionStatus { PENDING CONFIRMED CONSUMED }` (статус `EXPIRED` не хранится, а вычисляется по `expiresAt`, чтобы не плодить фоновые задачи);
 - модель `TelegramLoginSession` (`id`, `hash` unique — хранится SHA-256 дайджест сырого хэша, `botId` → `TelegramBot` c `onDelete: Cascade`, `status`, `expiresAt`, `userId?`, `apiKeyId?`, `confirmedAt?`, `consumedAt?`, `createdAt`, индексы по `botId` и `expiresAt`);
@@ -47,11 +47,11 @@
 ### D2. Инварианты `pluginType` и `isLoginActive` в `TelegramBotsService`
 
 - Валидация `pluginType` и `isLoginActive` добавляется в Zod-схемы (`bot-plugin-type.schema.ts`, расширение `telegram-bots` DTO) с новыми кодами ошибок `TELEGRAM_BOT_PLUGIN_TYPE_INVALID` и `TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE`; тексты синхронно добавляются в `ERROR_MESSAGES`.
-- Создание: по умолчанию `pluginType=CHAT`, `isLoginActive=false`. Если передан `isLoginActive=true`, проверяется эффективное состояние (AUTH + `isActive=true` + непустой `botUsername`); при несоответствии — `ValidationError` (HTTP 400) до любых записей.
+- Создание: по умолчанию `pluginType=CHAT`, `isLoginActive=false`. Если передан `isLoginActive=true`, проверяется эффективное состояние (AUTH или MIXED + `isActive=true` + непустой `botUsername`); при несоответствии — `ValidationError` (HTTP 400) до любых записей.
 - Обновление: сервис читает принадлежащего бота (как сейчас, иначе 404), вычисляет итоговые значения полей. Если итоговое состояние не допускает активный вход (тип `CHAT`, `isActive=false`, пустой `botUsername`), `isLoginActive` принудительно сбрасывается в `false`. Если запрошено `isLoginActive=true`, а итоговое состояние неподходящее — `ValidationError` и никаких изменений.
 - Включение активного входа выполняется в одной транзакции: `updateMany({ where: { isLoginActive: true, id: { not: id } }, data: { isLoginActive: false } })`, затем обновление целевого бота. Это гарантирует единственность активного бота при конкурентных запросах.
 - Удаление активного бота не требует отдельного сброса: строка исчезает, а публичная конфигурация ищет только живого активного бота.
-- Публичный выбор активного бота выносится в общий метод доменного сервиса (`TelegramLoginService` или порт, доступный без импорта domain из crud): `isLoginActive=true AND isActive=true AND pluginType=AUTH AND botUsername IS NOT NULL`. CRUD-контроллер обновляет вебхук через существующий порт `BOT_WEBHOOK_SYNC_PORT` без изменений.
+- Публичный выбор активного бота выносится в общий метод доменного сервиса (`TelegramLoginService` или порт, доступный без импорта domain из crud): `isLoginActive=true AND isActive=true AND pluginType IN (AUTH, MIXED) AND botUsername IS NOT NULL`. CRUD-контроллер обновляет вебхук через существующий порт `BOT_WEBHOOK_SYNC_PORT` без изменений.
 
 Альтернатива «частичный уникальный индекс в PostgreSQL» отклонена: Prisma не описывает partial index декларативно, а транзакционный сброс проще тестировать и переносить.
 
@@ -85,9 +85,9 @@ DTO размещаются в `domain/dto/telegram-login.dto.ts` с `@ApiPropert
 
 Любой сбой внутри транзакции откатывает и сессию, и пользователя; повторная команда `/start <хэш>` может быть успешной, если сессия ещё не истекла. Возможная гонка двух первых подтверждений одного Telegram-аккаунта ограничивается unique-ограничением `telegramUserId` — проигравшая транзакция откатывается.
 
-### D6. Плагин типа AUTH и маршрутизация в `TelegramBridgeService`
+### D6. Плагин типа AUTH, MIXED и маршрутизация в `TelegramBridgeService`
 
-- `TelegramBridgeService.handleUpdate` после проверки секрета и `isActive` читает также `pluginType`. Для `AUTH` вызов передаётся в новый доменный плагин `TelegramAuthPlugin` (`domain/plugins/auth/telegram-auth.plugin.ts`), для `CHAT` выполняется существующая логика сообщений/callback без изменений.
+- `TelegramBridgeService.handleUpdate` после проверки секрета и `isActive` читает также `pluginType`. Для `AUTH` вызов передаётся в новый доменный плагин `TelegramAuthPlugin` (`domain/plugins/auth/telegram-auth.plugin.ts`), для `CHAT` выполняется существующая логика сообщений/callback без изменений. Для `MIXED` обновление обрабатывает чат-мост, но `/start <payload>`, не являющийся валидным токеном привязки чата, делегируется обработчику `AUTH` (`TelegramAuthPlugin`).
 - `TelegramAuthPlugin` реализует небольшой интерфейс обработчика обновлений типа бота (`pluginType: AUTH`, метод `handle(ctx)` с `botId`, `botToken`, `botName`, `update`). Для `CHAT` роль обработчика продолжает играть сам bridge: вынос стабильной чат-логики в отдельный класс не делаем, чтобы не двигать тысячи строк проверенного кода и его тесты. Список обработчиков подключается через отдельный токен (по аналогии с `BOT_PLUGINS`) на случай будущих типов. Существующие `BOT_PLUGINS` остаются плагинами контента чата и к типам бота отношения не имеют.
 - Внутри `TelegramAuthPlugin`: `/start <payload>` (payload непустой) → `TelegramLoginService.confirmLogin` → ответ в чат success/error; любой другой текст или `/start` без хэша → короткая подсказка про вход через сайт; callback_query → `answerCallbackQuery` (best effort) и подсказка. Чат-сервис, `ChatService`/`sendMessage` и `BOT_PLUGINS` не вызываются.
 - Отправка ответов выносится в общий сервис `TelegramSenderRegistry` (кэш и `createSender` из `TelegramBridgeService` переносятся туда, bridge делегирует; текущие unit-тесты bridge, подменяющие `createSender`, адаптируются). Ответы бота авторизации отправляются best-effort: ошибка/таймаут отправки логируется и не откатывает уже подтверждённый вход; вебхук отвечает 200 после обработки. Для ограничения ожидания вебхука отправка ответа обёрнута коротким таймаутом.
@@ -98,7 +98,7 @@ DTO размещаются в `domain/dto/telegram-login.dto.ts` с `@ApiPropert
 - Навбар (`navbar.component.ts`): рядом с существующей ссылкой «Вход» в неавторизованном шаблоне добавляется кнопка «Войти с помощью Telegram» при `enabled && !isAuthenticated()`. На странице входа (`login.component.ts`) добавляется такая же кнопка и блок статуса ожидания/ошибки.
 - Клик: `POST /auth/telegram/sessions`, открытие `url` в новой вкладке (`window.open(..., '_blank', 'noopener,noreferrer')`), переход в `waiting` (кнопка блокируется от повторного запуска). Опрос идёт до `CONFIRMED` с `apiKey`, `EXPIRED`, `CONSUMED`, ошибки или истечения локального таймера; при уничтожении компонента/выходе подписка и таймеры очищаются (`takeUntilDestroyed`/сигналы).
 - При `CONFIRMED` с ключом вызывается существующий `SessionService.login(apiKey)` (он проверяет ключ через `POST /auth/login`, сохраняет его и обновляет профиль), затем навигация на `/chat`. При ошибке/истечении показывается понятное сообщение, пользователь остаётся неавторизованным; повторный клик создаёт новую сессию с новым хэшем.
-- Админка Telegram-ботов: в интерфейс `TelegramBot` и форму/таблицу `telegram-bots-admin` добавляются `pluginType` (select `CHAT`/`AUTH`) и `isLoginActive` (чекбокс/индикатор); после сохранения используется ответ бэкенда (сброшенный признак у других ботов виден после перезагрузки списка), ошибки бэкенда показываются в существующем механизме ошибок формы.
+- Админка Telegram-ботов: в интерфейс `TelegramBot` и форму/таблицу `telegram-bots-admin` добавляются `pluginType` (select `CHAT`/`AUTH`/`MIXED`) и `isLoginActive` (чекбокс/индикатор); после сохранения используется ответ бэкенда (сброшенный признак у других ботов виден после перезагрузки списка), ошибки бэкенда показываются в существующем механизме ошибок формы.
 
 ### D8. Тестирование и наблюдаемость
 

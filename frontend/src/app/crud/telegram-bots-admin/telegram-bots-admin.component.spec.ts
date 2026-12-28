@@ -391,6 +391,22 @@ describe('TelegramBotsAdminComponent — bot assignment row', () => {
     );
   });
 
+  it('offers helper labels for all plugin types including MIXED', async () => {
+    await hydrate(null);
+    const select = compiled().querySelector(
+      'select[data-key="pluginType"]',
+    ) as HTMLSelectElement;
+    const options = Array.from(select.options).map((option) => ({
+      value: option.value,
+      label: option.textContent?.trim(),
+    }));
+    expect(options).toEqual([
+      { value: 'CHAT', label: 'CHAT — чат-бот' },
+      { value: 'AUTH', label: 'AUTH — авторизация (вход через Telegram)' },
+      { value: 'MIXED', label: 'MIXED — чат и авторизация' },
+    ]);
+  });
+
   it('sends pluginType and isLoginActive when creating a bot', async () => {
     await hydrate(null);
     const form = compiled().querySelector('.bots-form') as HTMLElement;

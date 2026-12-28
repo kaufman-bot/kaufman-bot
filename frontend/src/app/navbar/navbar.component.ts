@@ -27,6 +27,14 @@ import { SessionService } from '../session.service';
         </a>
 
         <a
+          *ngIf="session.isAuthenticated()"
+          routerLink="/profile"
+          routerLinkActive="active"
+        >
+          Профиль
+        </a>
+
+        <a
           *ngIf="session.isAdmin()"
           routerLink="/mock-bot"
           routerLinkActive="active"
@@ -49,15 +57,6 @@ import { SessionService } from '../session.service';
         >
           Такси
         </a>
-
-        <button
-          *ngIf="session.isTelegramTarget()"
-          class="btn-launch-tg"
-          type="button"
-          (click)="onLaunchTelegram()"
-        >
-          Запустить телеграм бота
-        </button>
       </div>
 
       <div class="navbar-actions">
@@ -208,22 +207,6 @@ import { SessionService } from '../session.service';
         background: #0ea5e9;
       }
 
-      .btn-launch-tg {
-        padding: 0.5rem 1rem;
-        font-size: 0.875rem;
-        font-weight: 600;
-        color: #fff;
-        background: #2aabee;
-        border: none;
-        border-radius: 6px;
-        cursor: pointer;
-        transition: background 0.2s;
-      }
-
-      .btn-launch-tg:hover {
-        background: #229ed9;
-      }
-
       .btn-telegram-login {
         padding: 0.5rem 1rem;
         font-size: 0.875rem;
@@ -267,10 +250,6 @@ export class NavbarComponent implements OnInit {
 
   onLogout(): void {
     this.session.logout();
-  }
-
-  onLaunchTelegram(): void {
-    this.session.launchTelegram();
   }
 
   onTelegramLogin(): void {

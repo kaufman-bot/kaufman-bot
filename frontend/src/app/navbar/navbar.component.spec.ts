@@ -23,10 +23,8 @@ describe('NavbarComponent', () => {
     const sessionSpy = {
       isAuthenticated: jest.fn().mockReturnValue(false),
       isAdmin: jest.fn().mockReturnValue(false),
-      isTelegramTarget: jest.fn().mockReturnValue(false),
       profile: jest.fn().mockReturnValue(null),
       logout: jest.fn(),
-      launchTelegram: jest.fn(),
     } as unknown as SessionService;
 
     telegramLoginSpy = {
@@ -158,35 +156,36 @@ describe('NavbarComponent', () => {
     );
   });
 
-  it('should show launch-tg button when user target is a bot', () => {
+  it('should show profile link when authenticated', () => {
     (sessionService.isAuthenticated as jest.Mock).mockReturnValue(true);
-    (sessionService.isTelegramTarget as jest.Mock).mockReturnValue(true);
     fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
-    expect(compiled.querySelector('.btn-launch-tg')).toBeTruthy();
+    const profileLink = Array.from(compiled.querySelectorAll('a')).find((l) =>
+      l.textContent?.includes('Профиль'),
+    );
+    expect(profileLink).toBeTruthy();
+    expect(profileLink?.getAttribute('href')).toBe('/profile');
   });
 
-  it('should NOT show launch-tg button when target is mock', () => {
+  it('should hide profile link when not authenticated', () => {
+    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(false);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    const profileLink = Array.from(compiled.querySelectorAll('a')).find((l) =>
+      l.textContent?.includes('Профиль'),
+    );
+    expect(profileLink).toBeFalsy();
+  });
+
+  it('should not render the old launch-tg button in navigation', () => {
     (sessionService.isAuthenticated as jest.Mock).mockReturnValue(true);
-    (sessionService.isTelegramTarget as jest.Mock).mockReturnValue(false);
     fixture.detectChanges();
 
     const compiled = fixture.nativeElement as HTMLElement;
     expect(compiled.querySelector('.btn-launch-tg')).toBeFalsy();
-  });
-
-  it('should call session.launchTelegram on button click', () => {
-    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(true);
-    (sessionService.isTelegramTarget as jest.Mock).mockReturnValue(true);
-    fixture.detectChanges();
-
-    const compiled = fixture.nativeElement as HTMLElement;
-    const btn = compiled.querySelector('.btn-launch-tg') as HTMLButtonElement;
-    btn.click();
-    fixture.detectChanges();
-
-    expect(sessionService.launchTelegram).toHaveBeenCalled();
+    expect(compiled.textContent).not.toContain('Запустить телеграм бота');
   });
 
   it('should load telegram login config on init', () => {

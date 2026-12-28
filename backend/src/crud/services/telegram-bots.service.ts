@@ -334,7 +334,7 @@ export class TelegramBotsService {
     botUsername: string | null | undefined;
   }): boolean {
     return (
-      input.pluginType === 'AUTH' &&
+      (input.pluginType === 'AUTH' || input.pluginType === 'MIXED') &&
       input.isActive &&
       typeof input.botUsername === 'string' &&
       input.botUsername.length > 0

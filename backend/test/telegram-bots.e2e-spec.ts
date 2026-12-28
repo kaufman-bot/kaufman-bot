@@ -211,6 +211,25 @@ describe('Telegram bots (e2e, running backend)', () => {
       });
     });
 
+    it('creates a MIXED bot and allows it as active login bot', async () => {
+      const created = await createAuthBot(adminA, 'Mixed Bot', {
+        pluginType: 'MIXED',
+      });
+      expect(created.pluginType).toBe('MIXED');
+      expect(created.isLoginActive).toBe(false);
+
+      const enabled = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: created.id },
+        body: { isLoginActive: true } as any,
+      });
+      expect(enabled.response?.status).toBe(200);
+      expect((enabled.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      await adminA.sdk.telegramBotsControllerRemoveV1({
+        path: { id: created.id },
+      });
+    });
+
     it('rejects an invalid pluginType with 400 and keeps the old type', async () => {
       const created = await adminA.sdk.telegramBotsControllerCreateV1({
         body: {
@@ -221,7 +240,7 @@ describe('Telegram bots (e2e, running backend)', () => {
       });
       expect(created.response?.status).toBe(400);
       expect(messageOf(created.error)).toContain(
-        'pluginType must be one of: CHAT, AUTH',
+        'pluginType must be one of: CHAT, AUTH, MIXED',
       );
 
       const bot = await createAuthBot(adminA, 'Typed Bot');
@@ -311,7 +330,7 @@ describe('Telegram bots (e2e, running backend)', () => {
         });
         expect(attempt.response?.status).toBe(400);
         expect(messageOf(attempt.error)).toContain(
-          'pluginType is AUTH, isActive is true and botUsername is set',
+          'pluginType is AUTH or MIXED, isActive is true and botUsername is set',
         );
       }
 

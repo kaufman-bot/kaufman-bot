@@ -33,10 +33,10 @@ export class TelegramBotDto {
 
   @ApiProperty({
     description:
-      'Bot plugin routing kind: CHAT is the ordinary conversation bot, AUTH is the login bot',
-    enum: ['CHAT', 'AUTH'],
+      'Bot plugin routing kind: CHAT is the ordinary conversation bot, AUTH is the login bot, MIXED handles both chat and login',
+    enum: ['CHAT', 'AUTH', 'MIXED'],
   })
-  pluginType: 'CHAT' | 'AUTH';
+  pluginType: 'CHAT' | 'AUTH' | 'MIXED';
 
   @ApiProperty({
     description:
@@ -119,14 +119,14 @@ export class CreateTelegramBotRequestDto {
   @ApiProperty({
     description: 'Bot plugin routing kind (defaults to CHAT)',
     required: false,
-    enum: ['CHAT', 'AUTH'],
+    enum: ['CHAT', 'AUTH', 'MIXED'],
     default: 'CHAT',
   })
-  pluginType?: 'CHAT' | 'AUTH';
+  pluginType?: 'CHAT' | 'AUTH' | 'MIXED';
 
   @ApiProperty({
     description:
-      'Make this bot the active login bot (requires pluginType AUTH, isActive true and botUsername)',
+      'Make this bot the active login bot (requires pluginType AUTH or MIXED, isActive true and botUsername)',
     required: false,
     default: false,
   })
@@ -162,8 +162,8 @@ export class UpdateTelegramBotRequestDto {
   @ApiProperty({ required: false })
   isActive?: boolean;
 
-  @ApiProperty({ required: false, enum: ['CHAT', 'AUTH'] })
-  pluginType?: 'CHAT' | 'AUTH';
+  @ApiProperty({ required: false, enum: ['CHAT', 'AUTH', 'MIXED'] })
+  pluginType?: 'CHAT' | 'AUTH' | 'MIXED';
 
   @ApiProperty({ required: false })
   isLoginActive?: boolean;

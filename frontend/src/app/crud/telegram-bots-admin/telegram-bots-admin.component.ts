@@ -482,6 +482,7 @@ export class TelegramBotsAdminComponent implements OnInit {
         options: [
           { value: 'CHAT', label: 'CHAT — чат-бот' },
           { value: 'AUTH', label: 'AUTH — авторизация (вход через Telegram)' },
+          { value: 'MIXED', label: 'MIXED — чат и авторизация' },
         ],
         requiredMessage: 'Выберите тип плагина.',
       },

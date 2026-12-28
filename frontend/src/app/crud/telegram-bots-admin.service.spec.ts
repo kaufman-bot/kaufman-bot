@@ -77,7 +77,7 @@ describe('TelegramBotsSource', () => {
       {
         statusCode: 400,
         message:
-          'Bot can be login active only when pluginType is AUTH, isActive is true and botUsername is set',
+          'Bot can be login active only when pluginType is AUTH or MIXED, isActive is true and botUsername is set',
         error: 'Bad Request',
       },
       { status: 400, statusText: 'Bad Request' },
@@ -89,16 +89,14 @@ describe('TelegramBotsSource', () => {
   it('falls back to the shared API error mapping for other write failures', async () => {
     const promise = source.updateBot('bot-missing', { isLoginActive: true });
 
-    httpMock
-      .expectOne(`${BOTS_ENDPOINT}/bot-missing`)
-      .flush(
-        {
-          statusCode: 404,
-          message: 'Telegram bot not found',
-          error: 'Not Found',
-        },
-        { status: 404, statusText: 'Not Found' },
-      );
+    httpMock.expectOne(`${BOTS_ENDPOINT}/bot-missing`).flush(
+      {
+        statusCode: 404,
+        message: 'Telegram bot not found',
+        error: 'Not Found',
+      },
+      { status: 404, statusText: 'Not Found' },
+    );
 
     await expect(promise).rejects.toThrow('Ресурс не найден');
   });
