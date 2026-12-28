@@ -101,10 +101,15 @@ const makeChatEventsMock = () => {
 
 const makeBotPluginsMock = () => {
   const dispatchAndReply = vi.fn().mockResolvedValue(undefined);
+  const buildMainMenu = vi.fn().mockReturnValue({
+    text: 'KaufmanBot main menu',
+    buttons: [{ title: 'Settings', callbackData: 'menu:open:settings' }],
+  });
 
   return {
     dispatchAndReply,
-    instance: { dispatchAndReply } as unknown as any,
+    buildMainMenu,
+    instance: { dispatchAndReply, buildMainMenu } as unknown as any,
   };
 };
 
@@ -658,6 +663,108 @@ describe('ChatService', () => {
       // The transaction rolls back: no event, no plugin dispatch
       expect(chatEventsMock.publish).not.toHaveBeenCalled();
       expect(botPluginsMock.dispatchAndReply).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('sendStartMenu', () => {
+    const menu = {
+      text: 'KaufmanBot main menu',
+      buttons: [{ title: 'Settings', callbackData: 'menu:open:settings' }],
+    };
+
+    it('persists and publishes the main menu for a Telegram binding source', async () => {
+      botPluginsMock.buildMainMenu.mockReturnValue(menu);
+      const createdAt = new Date('2026-01-01T00:00:00Z');
+      prismaMock.conversationUpsert.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+      });
+      prismaMock.messageCreate.mockResolvedValue({
+        id: 'msg-menu',
+        conversationId: 'conv-1',
+        senderRole: 'BOT',
+        kind: 'TEXT',
+        content: menu.text,
+        buttons: menu.buttons,
+        channel: 'TELEGRAM',
+        botName: 'Kaufman Bot',
+        operatorEmail: null,
+        readAt: null,
+        createdAt,
+      });
+
+      const user = makeUser();
+      const result = await service.sendStartMenu(user, {
+        channel: 'TELEGRAM',
+        botName: 'Kaufman Bot',
+      });
+
+      expect(botPluginsMock.buildMainMenu).toHaveBeenCalledWith(user);
+      expect(prismaMock.conversationUpsert).toHaveBeenCalledWith({
+        where: { userId: 'user-1' },
+        update: {},
+        create: { userId: 'user-1' },
+      });
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: {
+          conversationId: 'conv-1',
+          senderRole: 'BOT',
+          kind: 'TEXT',
+          content: menu.text,
+          buttons: menu.buttons,
+          channel: 'TELEGRAM',
+          botName: 'Kaufman Bot',
+          operatorEmail: null,
+        },
+      });
+      expect(chatEventsMock.publish).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: 'conv-1',
+          messageId: 'msg-menu',
+          senderRole: 'BOT',
+          content: menu.text,
+          kind: 'TEXT',
+          buttons: menu.buttons,
+          channel: 'TELEGRAM',
+          botName: 'Kaufman Bot',
+          operatorEmail: null,
+        }),
+      );
+      expect(result.id).toBe('msg-menu');
+      // The menu is not a user trigger: no outbox task and no plugin dispatch.
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      expect(prismaMock.botPluginTaskCreate).not.toHaveBeenCalled();
+      expect(botPluginsMock.dispatchAndReply).not.toHaveBeenCalled();
+    });
+
+    it('defaults to a WEB snapshot without botName', async () => {
+      botPluginsMock.buildMainMenu.mockReturnValue(menu);
+      prismaMock.conversationUpsert.mockResolvedValue({
+        id: 'conv-1',
+        userId: 'user-1',
+      });
+      prismaMock.messageCreate.mockResolvedValue({
+        id: 'msg-menu',
+        conversationId: 'conv-1',
+        senderRole: 'BOT',
+        kind: 'TEXT',
+        content: menu.text,
+        buttons: menu.buttons,
+        channel: 'WEB',
+        botName: null,
+        operatorEmail: null,
+        readAt: null,
+        createdAt: new Date('2026-01-01T00:00:00Z'),
+      });
+
+      await service.sendStartMenu(makeUser());
+
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({ channel: 'WEB', botName: null }),
+      });
+      expect(chatEventsMock.publish).toHaveBeenCalledWith(
+        expect.objectContaining({ channel: 'WEB', botName: null }),
+      );
     });
   });
 

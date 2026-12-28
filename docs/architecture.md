@@ -380,11 +380,23 @@ e2e-тесты (ActivityHelper поверх SDK)
 Расширение точки «бот отвечает на сообщения пользователя». Полный контракт:
 
 - Интерфейс
-  `BotPlugin { name; handlesCallbacks?; canHandle(content, kind); handle({user, content, kind}) }`
+  `BotPlugin { name; menu?; handlesCallbacks?; canHandle(content, kind); handle({user, content, kind}) }`
   — [`backend/src/domain/plugins/bot-plugin.interface.ts`](../backend/src/domain/plugins/bot-plugin.interface.ts).
   Ответ — `BotPluginReply` (`string` или `{ text, buttons }`, когда ответ несёт
   inline-клавиатуру; объектная форма может нести `editLast: true` —
-  «обнови последнее BOT-сообщение вместо добавления нового»).
+  «обнови последнее BOT-сообщение вместо добавления нового» — и
+  `navigation: true` — «это навигационный экран плагина»).
+- `menu` (`BotPluginMenuEntry`: `title` по языкам `en`/`ru` + `open({ user })`)
+  — явное объявление пункта главного меню; без него плагин в меню не попадает
+  и работает по прежнему контракту. Все четыре встроенных плагина объявляют
+  пункт меню: `ping-pong`, `time`, `settings`, `taxi`. Слэш-команды плагинов:
+  `/ping` и `/time` (голые алиасы `ping`/`time` сохранены), `/settings`, `/taxi`.
+- Главное меню — модуль
+  [`backend/src/domain/plugins/main-menu/main-menu.ts`](../backend/src/domain/plugins/main-menu/main-menu.ts)
+  поверх реестра плагинов (design D1): локализованные тексты описания бота и
+  кнопки «Перейти в главное меню» (`Back to main menu`), сборка кнопок
+  `menu:open:<name>` в порядке регистрации, распознавание `/start` /
+  `menu:home` / `menu:open:*`. Само меню — часть ядра диспетчера, а не плагин.
 - `kind` (`BotPluginSourceKind` = `TEXT` / `BUTTON`) различает набранный текст
   и payload нажатой кнопки. Нажатия доходят **только** до плагинов, объявивших
   `handlesCallbacks = true`; иначе диспетчер даже не вызывает `canHandle`,
@@ -397,30 +409,41 @@ e2e-тесты (ActivityHelper поверх SDK)
 
 Поток `dispatchAndReply(conversationId, user, content, messageId, kind)`:
 
-1. `prisma.botPluginTask.updateMany({ messageId, status: PENDING } →
+1. `prisma.botPluginTask.updateMany({ messageId, status: PENDING }` →
 PROCESSING)` — cluster-safe захват; `count === 0` → задача уже занята.
-2. Ищем `plugins.find((p) => (kind === 'TEXT' || p.handlesCallbacks === true)
+2. Перехват главного меню **до выбора плагина**: текстовый `/start` (trim, без
+   учёта регистра) → новая реплика меню; кнопка `menu:home` → та же реплика с
+   `editLast: true`; кнопка `menu:open:<name>` → `menu.open({ user })`
+   целевого плагина, принудительный `editLast: true` и кнопка возврата;
+   неизвестный/удалённый плагин → предупреждение в лог и меню с `editLast: true`.
+   Реплики меню кнопку возврата не получают.
+3. Иначе ищем `plugins.find((p) => (kind === 'TEXT' || p.handlesCallbacks === true)
 && p.canHandle(content, kind))`.
-3. Если совпадения нет — `completeTask(messageId)` (DONE), выходим без reply.
-4. `plugin.handle({user, content, kind})` в `try/catch`:
+4. Если совпадения нет — `completeTask(messageId)` (DONE), выходим без reply.
+5. `plugin.handle({user, content, kind})` (для `menu:open` — `menu.open`) в
+   `try/catch`:
    - ошибка плагина → `Logger.error` + `completeTask(messageId)` **без reply**
      (изоляция — падающий плагин не влияет на пользователя и не ретраится);
-   - успех → ответ проходит `prepareReply` (текст после trim обязан непустым,
-     кнопки — тот же `buttonsSchema`, что и клавиатуры оператора
-     (`parseOrThrow(buttonsSchema, ...)`)); невалидный ответ = `Logger.error` +
-     закрытая задача **без
+   - успех → для навигационной реплики (`navigation: true` или `editLast: true`,
+     а также любого старта из `menu:open:*`) диспетчер добавляет последней
+     локализованную кнопку `menu:home` (если кнопок не было — она становится
+     единственной); затем ответ проходит `prepareReply` (текст после trim обязан
+     непустым, кнопки — тот же `buttonsSchema`, что и клавиатуры оператора
+     (`parseOrThrow(buttonsSchema, ...)`), поэтому лимит 12 кнопок считается
+     уже с кнопкой возврата); невалидный ответ = `Logger.error` + закрытая
+     задача **без
      сообщения**, частичных ответов не бывает;
    - валидный → `$transaction` + `botPluginTask.updateMany(PROCESSING → DONE)`;
      тело транзакции зависит от `editLast`: без него — `message.create(
 senderRole=BOT, content, buttons)`, с ним — обновление последнего
      `BOT`-сообщения диалога (новые `content` + снимок `buttons`), цели нет —
      фолбэк `message.create`.
-5. `chatEvents.publish(ChatEvent)` — та же шина, что у `MockBotService.replyAsBot`;
+6. `chatEvents.publish(ChatEvent)` — та же шина, что у `MockBotService.replyAsBot`;
    в событие кладутся и `buttons` ответа; правка несёт `edited: true` и
    `messageId` переписанной строки.
-6. `processPendingTask` восстанавливает `kind` из `message.kind`
+7. `processPendingTask` восстанавливает `kind` из `message.kind`
    (`BUTTON → 'BUTTON'`), поэтому sweep приводит к тому же плагину, что и
-   живой путь.
+   живой путь (меню/кнопки `menu:*` — обычные USER-сообщения с outbox-задачей).
 
 Восстановление после рестартов:
 
@@ -457,27 +480,37 @@ this.prisma.$transaction(async (tx) => {
 одинаково для набранного текста и для нажатия кнопки. Никакого «потерянного»
 сообщения, если сервер упадёт между INSERT-ом и publish'ем.
 
-Добавление нового плагина:
+Добавление нового плагина (полный чек-лист —
+[`.agents/skills/bot-plugin-menu/SKILL.md`](../.agents/skills/bot-plugin-menu/SKILL.md)):
 
 1. Папка `backend/src/domain/plugins/<name>/` — класс `BotPlugin` + юнит-тест
    рядом (сервис, нужный только этому плагину, живёт там же).
-2. Провайдер в `AppModule.providers`.
-3. Элемент `inject`-списка в `BOT_PLUGINS`-`useFactory` (позиция = приоритет).
-4. `handlesCallbacks = true` — только если плагин правда реагирует на нажатия
+2. Объявить `menu` (`title` на `en`/`ru` + `open`), если плагин виден в
+   главном меню (все пользовательские плагины; `open` возвращает стартовый
+   экран в любом состоянии пользователя).
+3. Провайдер в `AppModule.providers`.
+4. Элемент `inject`-списка в `BOT_PLUGINS`-`useFactory` (позиция = приоритет
+   и порядок кнопок главного меню).
+5. `handlesCallbacks = true` — только если плагин правда реагирует на нажатия
    кнопок; текстовые плагины его не объявляют.
-5. `ChatService` и `BotPluginsService` **не трогаем**.
+6. Навигационные экраны помечать `navigation: true` (а правку на месте — ещё
+   и `editLast: true`), терминальные ответы оставлять строками без флагов;
+   ручную кнопку `menu:home` и payload'ы `menu:*` не добавлять — их ведёт ядро
+   главного меню. Клавиатура вместе с автоматической кнопкой меню обязана
+   укладываться в 12 кнопок (`buttonsSchema`), `callbackData` — ≤ 64 байт
+   Telegram; строки локализуются на `en`/`ru`.
+7. `ChatService` и `BotPluginsService` **не трогаем**.
+8. Юнит- и e2e-тесты на объявление меню, `/start` → `menu:open:<name>` →
+   возврат в меню и на отсутствие кнопки у терминальных реплик.
 
 `SettingsPlugin`
 ([`backend/src/domain/plugins/settings/settings.plugin.ts`](../backend/src/domain/plugins/settings/settings.plugin.ts))
-— первый плагин с `handlesCallbacks = true`: `/settings` рендерит экран
-настроек с кнопками поддерживаемых языков (текущий помечен `✓ `), а нажатие
-`settings:language:<en|ru>` сохраняет язык и подтверждает смену уже на новом
-языке. Вся область `settings:language:` принадлежит этому плагину, поэтому и
+— первый плагин с `handlesCallbacks = true`: `/settings` (и кнопка главного меню) открывает экран настроек новым навигационным сообщением (`navigation: true`) с кнопками поддерживаемых языков (текущий помечен `✓ `), а нажатие `settings:language:<en|ru>` сохраняет язык и подтверждает смену уже на новом языке. Ответы на кнопки переписывают экран на месте (`editLast: true`, `navigation: true`) — экран настроек живёт одним «пузырём» и получает автоматическую кнопку «Перейти в главное меню»; сам `/settings` остаётся новым сообщением. Вся область `settings:language:` принадлежит этому плагину, поэтому и
 код вне перечня (`settings:language:de`, пустой код, список `ru,en`) даёт
 ответ — сообщение об отказе на том активном языке, который остался, без
 записи в профиль; payload чужих областей (`ping`, `presets:*`,
-`settings:lang:*`) по-прежнему молчат. Отказ — обычный reply: он приходит
-отдельным `BOT`-сообщением (история + SSE, при падении процесса —
+`settings:lang:*`) по-прежнему молчат. Отказ — обычный навигационный reply: он
+переписывает сообщение настроек (история + SSE, при падении процесса —
 recovery-sweep), поэтому HTTP-отклик нажатия остаётся `201` и текста ошибки не
 содержит. Тексты живут в таблице `{ en, ru }` внутри плагина — общий i18n для
 остальных строк отложен, см. [`../BACKLOG.md`](../BACKLOG.md).
@@ -505,13 +538,17 @@ recovery-sweep), поэтому HTTP-отклик нажатия остаётс�
 (страница 1 шагов ≥ 2) откатывает курсор на шаг назад; возврат на
 динамический шаг сбрасывает его ответ, на фиксированный — сохраняет поля;
 повторный выбор сбрасывает нижестоящие ответы (`serviceIds` включая).
-Шаги-словари пагинируются по 8 пунктов (`taxi:page:<n>` с клэмпом страниц,
-`taxi:svc:<id>:<page>` несёт страницу toggle-а) — словарь любого размера
-укладывается в лимит `MAX_BUTTONS = 12`. Навигационные ветки (шаги, страницы,
-toggle услуг, «Готово») возвращают `editLast: true` — визард живёт одним
-переписываемым «пузырём» (SSE-события несут `edited`/`messageId`), терминальные
-реплики (отказы, «визард не активен», `taxi:cancel`) приходят новыми
-сообщениями.
+Шаги-словари пагинируются по 7 пунктов (`taxi:page:<n>` с клэмпом страниц,
+`taxi:svc:<id>:<page>` несёт страницу toggle-а) — 7 пунктов + «Назад»/«Далее» +
+«Готово» + «Отмена» + автоматическая кнопка меню укладываются в лимит
+`MAX_BUTTONS = 12`. Все экраны визарда (вход `/taxi`, шаги, страницы,
+toggle услуг, «Готово», подтверждение) помечены `navigation: true` —
+диспетчер добавляет «Перейти в главное меню»; навигационные ветки (шаги,
+страницы, toggle услуг, «Готово») дополнительно возвращают `editLast: true` —
+визард живёт одним переписываемым «пузырём» (SSE-события несут
+`edited`/`messageId`), а терминальные реплики (отказы, «визард не активен»,
+`taxi:cancel`) остаются строками и приходят новыми сообщениями без кнопки
+меню.
 Подтверждение одной транзакцией
 считает цену пары (`TaxiPriceMatrixService.pairPrice`), наценки услуг и
 подбирает машину (`TaxiCarAssignmentService.findFreeCar` — вместимость только
@@ -578,15 +615,23 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
   `callbackData` > 64 **байт** в разметку не кладутся (лимит Telegram), чтобы
   `sendMessage` не получил `400`.
 - Правки (`ChatEvent` с `edited: true`) доставляются через `editMessageText`
-  по сохранённому `telegramMessageId` BOT-строки; без id или при отказе
-  Telegram — фолбэк новым сообщением с обратной записью нового id.
+  по сохранённому `telegramMessageId` BOT-строки; ошибка Telegram
+  «message is not modified» (текст и клавиатура уже совпадают) считается
+  успешной правкой без фолбэка, а без id или при любом другом отказе —
+  фолбэк новым сообщением с обратной записью нового id.
 - Реестр `TelegramSender` (grammy `Bot` per bot id) кешируется; при смене
   токена (`invalidateSender`) пересоздаётся.
 
 **Входящие (Telegram → internal):**
 
 - `/start <token>` → `TelegramBindingService.consumeToken(token, chatId)` →
-  `user.telegramChatId = chatId` + подтверждение в чат.
+  `user.telegramChatId = chatId`, затем `ChatService.sendStartMenu(user,
+  { channel: 'TELEGRAM', botName })` — стартовое главное меню (описание +
+  кнопки плагинов) сохраняется BOT-сообщением и уходит в Telegram по
+  исходящей подписке вместо прежнего текста «Chat linked successfully!»;
+  невалидный/истёкший токен → `⚠️ Invalid or expired token.` без меню.
+- Голый `/start` от привязанного `chatId` — обычный текстовый путь в
+  диспетчер, его ответ-меню сохраняется и доставляется с кнопками.
 - Текст от привязанного `chatId` → тот же outbox-путь, что
   `ChatService.sendMessage(user, text, { channel: 'TELEGRAM', botName })`
   (без `source` — `WEB`); ответ бота уходит по исходящей подписке.

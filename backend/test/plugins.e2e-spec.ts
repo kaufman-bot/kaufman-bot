@@ -79,15 +79,26 @@ describe('Bot plugins (e2e, running backend)', () => {
       'GET /chat/messages',
     );
 
-  it('replies pong to ping and PING and stores both replies in history', async () => {
+  it('replies pong to ping/PING, their slash commands and bare aliases', async () => {
     await registerUser('ping');
 
     await send('ping');
     await send('PING');
+    await send('/ping');
+    await send('  /PING  ');
 
     expect(
       (await history()).map((m) => `${m.senderRole}:${m.content}`),
-    ).toEqual(['USER:ping', 'BOT:pong', 'USER:PING', 'BOT:pong']);
+    ).toEqual([
+      'USER:ping',
+      'BOT:pong',
+      'USER:PING',
+      'BOT:pong',
+      'USER:/ping',
+      'BOT:pong',
+      'USER:/PING',
+      'BOT:pong',
+    ]);
   });
 
   it('delivers the pong reply over the chat SSE stream', async () => {
@@ -109,15 +120,44 @@ describe('Bot plugins (e2e, running backend)', () => {
     ]);
   });
 
-  it('does not reply to ping pong or ping! (exact matching)', async () => {
+  it('does not reply to ping pong, ping!, /ping pong, /ping! or /time? (exact matching)', async () => {
     await registerUser('ping_nomatch');
 
-    await send('ping pong');
-    await send('ping!');
+    const nonMatches = [
+      'ping pong',
+      'ping!',
+      '/ping pong',
+      '/ping!',
+      '/time?',
+    ];
+    for (const content of nonMatches) {
+      await send(content);
+    }
 
     expect(
       (await history()).map((m) => `${m.senderRole}:${m.content}`),
-    ).toEqual(['USER:ping pong', 'USER:ping!']);
+    ).toEqual(nonMatches.map((content) => `USER:${content}`));
+  });
+
+  it('does not claim /start — the main-menu core answers it instead', async () => {
+    await registerUser('start_not_plugin');
+
+    await send('/start');
+
+    const messages = await history();
+    expect(messages.map((m) => `${m.senderRole}:${m.content}`)).not.toContain(
+      'BOT:pong',
+    );
+    const botReply = messages.find((m) => m.senderRole === 'BOT');
+    expect(botReply).toBeDefined();
+    expect(botReply!.content).toContain('KaufmanBot');
+    expect(botReply!.content).not.toMatch(TIME_REPLY('UTC'));
+    expect(botReply!.buttons?.map((b) => b.callbackData)).toEqual([
+      'menu:open:ping-pong',
+      'menu:open:time',
+      'menu:open:settings',
+      'menu:open:taxi',
+    ]);
   });
 
   it('replies with the time in the time zone stored via PATCH /auth/me', async () => {
@@ -129,7 +169,7 @@ describe('Bot plugins (e2e, running backend)', () => {
       'PATCH /auth/me (Europe/Moscow)',
     );
 
-    await send('time');
+    await send('/time');
 
     const botReply = (await history()).find((m) => m.senderRole === 'BOT');
     expect(botReply).toBeDefined();
@@ -142,15 +182,20 @@ describe('Bot plugins (e2e, running backend)', () => {
     expect(botReply!.botName).toBeNull();
   });
 
-  it('replies with UTC time when the user has no stored time zone', async () => {
+  it('replies with UTC time for /time and the bare time alias when no zone is stored', async () => {
     await registerUser('time_utc');
 
+    await send('/time');
     await send('time');
 
-    const botReply = (await history()).find((m) => m.senderRole === 'BOT');
-    expect(botReply).toBeDefined();
-    expect(botReply!.content).toMatch(TIME_REPLY('UTC'));
-    expectCloseToNow(botReply!.content, 'Z');
+    const botReplies = (await history()).filter(
+      (m) => m.senderRole === 'BOT',
+    );
+    expect(botReplies).toHaveLength(2);
+    for (const botReply of botReplies) {
+      expect(botReply.content).toMatch(TIME_REPLY('UTC'));
+      expectCloseToNow(botReply.content, 'Z');
+    }
   });
 
   it('does not trigger plugins for operator mock-bot replies', async () => {

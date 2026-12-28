@@ -323,6 +323,52 @@ describe('TaxiPlugin', () => {
     });
   });
 
+  /* ------------------------------ main menu -------------------------------- */
+
+  describe('main-menu item', () => {
+    it('declares localized titles', () => {
+      expect(plugin.menu.title).toEqual({ en: 'Taxi', ru: 'Такси' });
+      expect(plugin.menu.title.en).toBeTruthy();
+      expect(plugin.menu.title.ru).toBeTruthy();
+    });
+
+    it('opens by creating a draft and rendering the first step', async () => {
+      prisma.orderFindFirst.mockResolvedValue(null);
+      prisma.orderCreate.mockResolvedValue(draftRow());
+
+      const reply = (await plugin.menu.open({ user: ruUser() })) as {
+        text: string;
+        buttons: Array<{ title: string; callbackData: string }>;
+      };
+
+      expect(reply.text).toBe('Шаг 1/7: Откуда едем?');
+      expect(reply.buttons.map((b) => b.title)).toEqual([
+        'Москва',
+        'Тверь',
+        'Санкт-Петербург',
+        'Отмена',
+      ]);
+      expect(prisma.orderCreate).toHaveBeenCalled();
+    });
+
+    it('opens by resuming an existing draft without creating another one', async () => {
+      prisma.orderFindFirst.mockResolvedValue(
+        draftRow({
+          draftStep: 'to',
+          fromCityId: 'c-msk',
+          fromCityName: 'Москва',
+        }),
+      );
+
+      const reply = (await plugin.menu.open({ user: ruUser() })) as {
+        text: string;
+      };
+
+      expect(reply.text).toBe('Шаг 2/7: Куда едем?');
+      expect(prisma.orderCreate).not.toHaveBeenCalled();
+    });
+  });
+
   /* ------------------------------- start ----------------------------------- */
 
   describe('/taxi start', () => {
@@ -731,6 +777,99 @@ describe('TaxiPlugin', () => {
       });
       // Terminal replies are plain strings — no edit flag at all.
       expect(typeof cancelReply).toBe('string');
+    });
+  });
+
+  /* ---------------------------- navigation flag ----------------------------- */
+
+  describe('navigation flag', () => {
+    it('marks the /taxi entry screen as navigation without editLast', async () => {
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
+
+      const reply = (await plugin.handle({
+        user: ruUser(),
+        content: '/taxi',
+        kind: 'TEXT',
+      })) as { navigation?: boolean; editLast?: boolean };
+
+      expect(reply.navigation).toBe(true);
+      expect(reply.editLast).toBeUndefined();
+    });
+
+    it('marks step transitions, paging and the confirmation screen as navigation', async () => {
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
+      const pageReply = (await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:page:1',
+        kind: 'BUTTON',
+      })) as { navigation?: boolean };
+      expect(pageReply.navigation).toBe(true);
+
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'from' }));
+      prisma.orderUpdate.mockResolvedValue(
+        draftRow({ draftStep: 'dyn:step-slot', fromCityId: 'c-msk' }),
+      );
+      prisma.stepFindUnique.mockResolvedValue(STEP_SLOT);
+      const stepReply = (await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:from:c-msk',
+        kind: 'BUTTON',
+      })) as { navigation?: boolean };
+      expect(stepReply.navigation).toBe(true);
+
+      prisma.orderFindFirst.mockResolvedValue(
+        confirmDraft({ draftStep: 'svc' }),
+      );
+      prisma.orderUpdate.mockResolvedValue(confirmDraft());
+      prisma.cityFindUnique.mockImplementation(
+        async ({ where }) =>
+          (
+            ({ 'c-msk': CITIES[0], 'c-spb': CITIES[2] }) as Record<
+              string,
+              unknown
+            >
+          )[where.id],
+      );
+      prisma.serviceFindMany.mockResolvedValue([SERVICES[0]]);
+      const confirmReply = (await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:done',
+        kind: 'BUTTON',
+      })) as { navigation?: boolean };
+      expect(confirmReply.navigation).toBe(true);
+    });
+
+    it('keeps terminal replies as plain strings without navigation', async () => {
+      prisma.orderFindFirst.mockResolvedValue(null);
+      prisma.cityFindMany.mockResolvedValue([]);
+
+      const noCities = await plugin.handle({
+        user: ruUser(),
+        content: '/taxi',
+        kind: 'TEXT',
+      });
+      expect(typeof noCities).toBe('string');
+
+      prisma.orderFindFirst.mockResolvedValue(draftRow({ draftStep: 'svc' }));
+      const cancel = await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:cancel',
+        kind: 'BUTTON',
+      });
+      expect(typeof cancel).toBe('string');
+
+      prisma.orderFindFirst.mockResolvedValue(
+        confirmDraft({ draftStep: 'confirm' }),
+      );
+      prisma.cityFindUnique.mockResolvedValue(CITIES[0]);
+      prisma.serviceFindMany.mockResolvedValue([]);
+      priceMatrix.pairPrice.mockResolvedValue(null);
+      const noPrice = await plugin.handle({
+        user: ruUser(),
+        content: 'taxi:confirm',
+        kind: 'BUTTON',
+      });
+      expect(typeof noPrice).toBe('string');
     });
   });
 
@@ -1338,6 +1477,7 @@ describe('TaxiPlugin', () => {
     type StepReply = {
       text: string;
       buttons: Array<{ title: string; callbackData: string }>;
+      navigation?: boolean;
     };
 
     const manyCities = (n: number) =>
@@ -1357,13 +1497,14 @@ describe('TaxiPlugin', () => {
       })) as StepReply;
     };
 
-    it('renders 9 cities as two pages: 8 items + Далее + Отмена and a page suffix', async () => {
+    it('renders 9 cities as two pages: 7 items + Далее + Отмена and a page suffix', async () => {
       prisma.cityFindMany.mockResolvedValue(manyCities(9));
 
       const reply = await startAt('from');
 
       expect(reply.text).toContain('Шаг 1/7');
       expect(reply.text).toContain('страница 1 из 2');
+      expect(reply.navigation).toBe(true);
       expect(reply.buttons.map((b) => b.title)).toEqual([
         'Город 0',
         'Город 1',
@@ -1372,10 +1513,12 @@ describe('TaxiPlugin', () => {
         'Город 4',
         'Город 5',
         'Город 6',
-        'Город 7',
         'Далее',
         'Отмена',
       ]);
+      expect(reply.buttons.map((b) => b.callbackData)).not.toContain(
+        'taxi:from:c-7',
+      );
       expect(reply.buttons.map((b) => b.callbackData)).not.toContain(
         'taxi:from:c-8',
       );
@@ -1398,7 +1541,9 @@ describe('TaxiPlugin', () => {
       })) as StepReply;
 
       expect(page2.text).toContain('страница 2 из 2');
+      expect(page2.navigation).toBe(true);
       expect(page2.buttons.map((b) => b.title)).toEqual([
+        'Город 7',
         'Город 8',
         'Назад',
         'Отмена',
@@ -1425,7 +1570,7 @@ describe('TaxiPlugin', () => {
           kind: 'BUTTON',
         })) as StepReply;
       }
-      expect(page).toBe(5); // ceil(40 / 8)
+      expect(page).toBe(6); // ceil(40 / 7)
     });
 
     it('clamps out-of-range and malformed page presses to the edge pages', async () => {

@@ -2,6 +2,10 @@ import type { ChatMessageDto } from './generated/client/types.gen.js';
 import { ActivityHelper } from './utils/activity-helper.js';
 import { messageOf, unwrap } from './utils/api-result.js';
 
+/** Automatic «Back to main menu» button appended to navigation screens. */
+const BACK_EN = { title: 'Back to main menu', callbackData: 'menu:home' };
+const BACK_RU = { title: 'Перейти в главное меню', callbackData: 'menu:home' };
+
 /**
  * User settings plugin (e2e, running backend): `/settings` renders the active
  * language with one button per supported language (the current one marked),
@@ -95,6 +99,7 @@ describe('Settings plugin (e2e, running backend)', () => {
     expect(reply!.buttons).toEqual([
       { title: '✓ English', callbackData: 'settings:language:en' },
       { title: 'Русский', callbackData: 'settings:language:ru' },
+      BACK_EN,
     ]);
   });
 
@@ -107,6 +112,7 @@ describe('Settings plugin (e2e, running backend)', () => {
       }),
       'POST /chat/messages (/settings)',
     );
+    const screenBefore = await lastBotReply();
     unwrap(
       await user.sdk.chatControllerSubmitButtonCallbackV1({
         body: { callbackData: 'settings:language:ru' },
@@ -115,12 +121,20 @@ describe('Settings plugin (e2e, running backend)', () => {
     );
 
     const reply = await lastBotReply();
+    // The button answer edits the settings screen in place (editLast): the
+    // same bot row now shows the confirmation and no new bubble appears.
+    expect(reply?.id).toBe(screenBefore?.id);
     expect(reply?.content).toBe('Язык успешно изменён.');
-    // The confirmation keyboard marks the language that just became active.
+    // The confirmation keyboard marks the language that just became active
+    // and carries the automatic main-menu button.
     expect(reply?.buttons).toEqual([
       { title: 'English', callbackData: 'settings:language:en' },
       { title: '✓ Русский', callbackData: 'settings:language:ru' },
+      BACK_RU,
     ]);
+    expect(
+      (await userHistory()).filter((m) => m.senderRole === 'BOT'),
+    ).toHaveLength(1);
 
     const profile = unwrap(await user.sdk.authControllerMeV1(), 'GET /auth/me');
     expect(profile.user.language).toBe('ru');
@@ -230,20 +244,22 @@ describe('Settings plugin (e2e, running backend)', () => {
     expect(click.content).toBe('settings:language:de');
 
     const reply = await lastBotReply();
-    expect(reply?.id).not.toBe(screen?.id);
+    expect(reply?.id).toBe(screen?.id);
     expect(reply?.content).toBe(
       'Unsupported language "de". Available languages: en, ru.',
     );
     // The keyboard offered with the refusal is marked with the language that
-    // stayed active, so the user can correct the choice right away.
+    // stayed active, so the user can correct the choice right away; the
+    // refusal is also an in-place navigation screen with the menu button.
     expect(reply?.buttons).toEqual([
       { title: '✓ English', callbackData: 'settings:language:en' },
       { title: 'Русский', callbackData: 'settings:language:ru' },
+      BACK_EN,
     ]);
 
     const messages = await userHistory();
     expect(messages.filter((m) => m.senderRole === 'BOT').length).toBe(
-      repliesBefore + 1,
+      repliesBefore,
     );
 
     const profile = unwrap(await user.sdk.authControllerMeV1(), 'GET /auth/me');
@@ -300,6 +316,7 @@ describe('Settings plugin (e2e, running backend)', () => {
     expect(reply?.buttons).toEqual([
       { title: 'English', callbackData: 'settings:language:en' },
       { title: '✓ Русский', callbackData: 'settings:language:ru' },
+      BACK_RU,
     ]);
 
     const profile = unwrap(await user.sdk.authControllerMeV1(), 'GET /auth/me');
@@ -318,11 +335,12 @@ describe('Settings plugin (e2e, running backend)', () => {
     let botReplies = (await userHistory()).filter(
       (m) => m.senderRole === 'BOT',
     ).length;
+    const screenId = (await lastBotReply())?.id;
 
     // Empty code, a list of codes, an unknown code and an oversized one: all
     // of them are inside the namespace this plugin owns, so each click must
     // get its own refusal naming the code it was sent. Case and surrounding
-    // spaces are not significant.
+    // spaces are not significant. Every refusal edits the same screen row.
     const cases: Array<[string, string]> = [
       ['settings:language:de', '"de"'],
       ['  SETTINGS:LANGUAGE:DE  ', '"de"'],
@@ -346,8 +364,8 @@ describe('Settings plugin (e2e, running backend)', () => {
       expect(click.senderRole, callbackData).toBe('USER');
       expect(click.content, callbackData).toBe(callbackData.trim());
 
-      botReplies += 1;
       const reply = await lastBotReply();
+      expect(reply?.id, callbackData).toBe(screenId);
       expect(reply?.content, callbackData).toBe(
         `Unsupported language ${expectedCode}. Available languages: en, ru.`,
       );
@@ -436,6 +454,7 @@ describe('Settings plugin (e2e, running backend)', () => {
     expect(screen?.buttons?.map((b) => b.title)).toEqual([
       '✓ English',
       'Русский',
+      'Back to main menu',
     ]);
   });
 
@@ -492,6 +511,7 @@ describe('Settings plugin (e2e, running backend)', () => {
     expect(reply?.buttons?.map((b) => b.callbackData)).toEqual([
       'settings:language:en',
       'settings:language:ru',
+      'menu:home',
     ]);
   });
 });
