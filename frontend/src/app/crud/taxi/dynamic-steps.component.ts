@@ -162,7 +162,7 @@ import { TaxiDynamicStepsSource } from './taxi-catalog.service';
             [error]="optionFormError()"
             [submitting]="optionSubmitting()"
             (save)="onOptionSubmit(step, $event)"
-            (cancel)="closeOptionForm()"
+            (cancelled)="closeOptionForm()"
           />
         }
       </section>
@@ -187,7 +187,7 @@ import { TaxiDynamicStepsSource } from './taxi-catalog.service';
         [error]="stepFormError()"
         [submitting]="stepSubmitting()"
         (save)="onStepSubmit($event)"
-        (cancel)="resetStepForm()"
+        (cancelled)="resetStepForm()"
       />
     </div>
   `,

@@ -34,11 +34,9 @@ format_project() { # $1 — каталог проекта: форматируе�
   [ -n "$staged" ] || return 0
 
   count=0
-  rel=""
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     count=$((count + 1))
-    rel="$rel ${f#"$pkg"/}"
   done <<EOF
 $staged
 EOF
@@ -55,10 +53,11 @@ EOF
   echo "Formatting $count staged-файл(ов) в $pkg..."
   # --ignore-existing: не трогать отсутствующий на диске (переименованный/удалённый) файл,
   # иначе prettier падает и коммит блокируется.
-  # prettier получает относительные пути (префикс "$pkg/" срезан) из каталога проекта;
-  # word splitting намеренный: имена с переводами строк в таком хуке не поддерживаются.
+  # prettier получает относительные пути из каталога проекта через xargs -0:
+  # NUL-разделитель сохраняет пробелы (и кавычки) в именах файлов.
   # Падение prettier обязано блокировать коммит: прерываемся здесь же, а не идём к git add.
-  if ! (cd "$pkg" && ./node_modules/.bin/prettier --write --ignore-existing -- $rel); then
+  if ! (cd "$pkg" && git diff --cached --name-only --diff-filter=ACM -z --relative -- . \
+      | xargs -0 -r ./node_modules/.bin/prettier --write --ignore-existing --); then
     return 1
   fi
 

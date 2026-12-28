@@ -967,10 +967,6 @@ describe('ChatComponent', () => {
         (fixture.nativeElement as HTMLElement).querySelectorAll('.view-item'),
       ) as HTMLButtonElement[];
 
-    const messageCount = (): number =>
-      (fixture.nativeElement as HTMLElement).querySelectorAll('.message')
-        .length;
-
     it('lists the whole dialog, the mock bot and every Telegram bot seen', () => {
       renderHistory(botDialog);
       loginAs('Sales Bot');

@@ -64,7 +64,7 @@ const BLOCKER_LABELS: Readonly<Record<string, string>> = {
           [confirmMessage]="confirmBotDelete"
           (edit)="onEdit($event)"
           (remove)="onDelete($event)"
-          (toggle)="onToggleActive($event)"
+          (toggled)="onToggleActive($event)"
         />
 
         <div class="guide">
@@ -111,7 +111,7 @@ const BLOCKER_LABELS: Readonly<Record<string, string>> = {
           savingLabel="Сохранение…"
           cancelLabel="Отмена"
           (save)="onSubmitForm($event)"
-          (cancel)="onCancelEdit()"
+          (cancelled)="onCancelEdit()"
         >
           @if (submitReason(); as reason) {
             <p class="reason" role="status">{{ reason }}</p>

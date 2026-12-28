@@ -55,7 +55,7 @@ describe('CrudGridComponent', () => {
   it('toggle column renders the state and emits the row with it', () => {
     fixture.detectChanges();
     let toggled: { row: GridRow; checked: boolean } | null = null;
-    fixture.componentInstance.toggle.subscribe((event) => (toggled = event));
+    fixture.componentInstance.toggled.subscribe((event) => (toggled = event));
 
     const compiled = fixture.nativeElement as HTMLElement;
     const checkbox = compiled.querySelector(

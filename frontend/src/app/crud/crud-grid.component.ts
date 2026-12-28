@@ -168,8 +168,8 @@ export class CrudGridComponent<Row extends { id: string }> {
 
   readonly edit = output<Row>();
   readonly remove = output<Row>();
-  /** Emitted by a toggle column when the checkbox flips. */
-  readonly toggle = output<{ row: Row; checked: boolean }>();
+  /** Emitted by a toggle column when the checkbox flips; avoids the native `toggle` event name. */
+  readonly toggled = output<{ row: Row; checked: boolean }>();
 
   onRemove(row: Row): void {
     if (!window.confirm(this.confirmMessage()(row))) {
@@ -183,6 +183,6 @@ export class CrudGridComponent<Row extends { id: string }> {
       return;
     }
     const checked = (event.target as HTMLInputElement).checked;
-    this.toggle.emit({ row, checked });
+    this.toggled.emit({ row, checked });
   }
 }

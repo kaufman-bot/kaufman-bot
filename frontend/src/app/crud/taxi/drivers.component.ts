@@ -157,7 +157,7 @@ function carFeaturesLabel(car: TaxiCarDto): string {
             [error]="carFormError()"
             [submitting]="carSubmitting()"
             (save)="onCarSubmit($event)"
-            (cancel)="closeCarForm()"
+            (cancelled)="closeCarForm()"
           />
         }
       </section>
@@ -184,7 +184,7 @@ function carFeaturesLabel(car: TaxiCarDto): string {
         [error]="driverFormError()"
         [submitting]="driverSubmitting()"
         (save)="onDriverSubmit($event)"
-        (cancel)="resetDriverForm()"
+        (cancelled)="resetDriverForm()"
       />
     </div>
   `,

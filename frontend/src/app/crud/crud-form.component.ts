@@ -156,7 +156,7 @@ export type CrudFormFieldValue = string | number | boolean | string[];
           {{ submitLabel() }}
         </button>
         @if (editing()) {
-          <button type="button" class="link" (click)="cancel.emit()">
+          <button type="button" class="link" (click)="cancelled.emit()">
             {{ cancelLabel() }}
           </button>
         }
@@ -313,7 +313,8 @@ export class CrudFormComponent {
    * deliver the raw event to the page handler a second time.
    */
   readonly save = output<Record<string, CrudFormFieldValue>>();
-  readonly cancel = output<void>();
+  /** Emitted when the user aborts editing; avoids the native `cancel` event name. */
+  readonly cancelled = output<void>();
 
   /** True after any submit attempt — pages use it for «кнопка неактивна» hints. */
   readonly submitAttempted = signal(false);

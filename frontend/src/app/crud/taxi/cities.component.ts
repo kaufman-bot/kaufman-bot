@@ -57,7 +57,7 @@ import { TaxiCitiesSource } from './taxi-catalog.service';
       [error]="formError()"
       [submitting]="submitting()"
       (save)="onSubmit($event)"
-      (cancel)="resetForm()"
+      (cancelled)="resetForm()"
     />
   `,
 })
