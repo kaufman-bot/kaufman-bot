@@ -62,6 +62,28 @@ describe('SettingsPlugin', () => {
     });
   });
 
+  describe('main-menu item', () => {
+    it('declares localized titles', () => {
+      expect(plugin.menu.title).toEqual({ en: 'Settings', ru: 'Настройки' });
+      expect(plugin.menu.title.en).toBeTruthy();
+      expect(plugin.menu.title.ru).toBeTruthy();
+    });
+
+    it('opens the settings screen without writing', async () => {
+      const reply = await plugin.menu.open({ user: makeUser('ru') });
+
+      expect(reply).toEqual({
+        text: expect.stringContaining('Активный язык: ru'),
+        buttons: [
+          { title: 'English', callbackData: 'settings:language:en' },
+          { title: '✓ Русский', callbackData: 'settings:language:ru' },
+        ],
+        navigation: true,
+      });
+      expect(userUpdate).not.toHaveBeenCalled();
+    });
+  });
+
   describe('settings screen', () => {
     it('shows the active language and both buttons in English by default', async () => {
       const reply = await plugin.handle(context('/settings'));
@@ -72,6 +94,7 @@ describe('SettingsPlugin', () => {
           { title: '✓ English', callbackData: 'settings:language:en' },
           { title: 'Русский', callbackData: 'settings:language:ru' },
         ],
+        navigation: true,
       });
       // Reading the screen must not write anything.
       expect(userUpdate).not.toHaveBeenCalled();
@@ -86,7 +109,15 @@ describe('SettingsPlugin', () => {
           { title: 'English', callbackData: 'settings:language:en' },
           { title: '✓ Русский', callbackData: 'settings:language:ru' },
         ],
+        navigation: true,
       });
+    });
+
+    it('opens /settings as a new navigation message without editLast', async () => {
+      const reply = await plugin.handle(context('/settings'));
+
+      expect(reply).toMatchObject({ navigation: true });
+      expect(reply).not.toHaveProperty('editLast');
     });
   });
 
@@ -106,6 +137,8 @@ describe('SettingsPlugin', () => {
           { title: 'English', callbackData: 'settings:language:en' },
           { title: '✓ Русский', callbackData: 'settings:language:ru' },
         ],
+        editLast: true,
+        navigation: true,
       });
     });
 
@@ -124,6 +157,8 @@ describe('SettingsPlugin', () => {
           { title: '✓ English', callbackData: 'settings:language:en' },
           { title: 'Русский', callbackData: 'settings:language:ru' },
         ],
+        editLast: true,
+        navigation: true,
       });
     });
 
@@ -159,6 +194,8 @@ describe('SettingsPlugin', () => {
           { title: '✓ English', callbackData: 'settings:language:en' },
           { title: 'Русский', callbackData: 'settings:language:ru' },
         ],
+        editLast: true,
+        navigation: true,
       });
       expect(userUpdate).not.toHaveBeenCalled();
     });
@@ -174,6 +211,8 @@ describe('SettingsPlugin', () => {
           { title: 'English', callbackData: 'settings:language:en' },
           { title: '✓ Русский', callbackData: 'settings:language:ru' },
         ],
+        editLast: true,
+        navigation: true,
       });
       expect(userUpdate).not.toHaveBeenCalled();
     });

@@ -65,6 +65,7 @@ describe('TelegramBridgeService', () => {
   let chatServiceMock: {
     sendMessage: ReturnType<typeof vi.fn>;
     submitButtonCallback: ReturnType<typeof vi.fn>;
+    sendStartMenu: ReturnType<typeof vi.fn>;
   };
   let bindingMock: { consumeToken: ReturnType<typeof vi.fn> };
   let senderRegistry: TelegramSenderRegistry;
@@ -88,6 +89,7 @@ describe('TelegramBridgeService', () => {
     chatServiceMock = {
       sendMessage: vi.fn().mockResolvedValue({ id: 'msg-x' }),
       submitButtonCallback: vi.fn().mockResolvedValue({ id: 'msg-y' }),
+      sendStartMenu: vi.fn().mockResolvedValue({ id: 'msg-menu' }),
     };
     bindingMock = { consumeToken: vi.fn().mockResolvedValue(true) };
     senderMock = makeSenderMock();
@@ -291,7 +293,7 @@ describe('TelegramBridgeService', () => {
         telegramMessageId: 555,
       });
       senderMock.editMessageText.mockRejectedValue(
-        new Error('Bad Request: message is not modified'),
+        new Error('Bad Request: chat not found'),
       );
 
       subject.next(
@@ -305,6 +307,26 @@ describe('TelegramBridgeService', () => {
         where: { id: 'msg-1' },
         data: { telegramMessageId: 101 },
       });
+    });
+
+    it('treats "message is not modified" as a successful edit without a duplicate', async () => {
+      prismaMock.message.findUnique.mockResolvedValue({
+        telegramMessageId: 555,
+      });
+      senderMock.editMessageText.mockRejectedValue(
+        new Error('Bad Request: message is not modified'),
+      );
+
+      subject.next(
+        makeChatEvent({ content: 'Step 2', channel: 'TELEGRAM', edited: true }),
+      );
+      await new Promise((r) => setImmediate(r));
+
+      expect(senderMock.editMessageText).toHaveBeenCalledTimes(1);
+      // The target message already shows this screen: no fallback duplicate.
+      expect(senderMock.sendMessage).not.toHaveBeenCalled();
+      expect(prismaMock.message.update).not.toHaveBeenCalled();
+      expect(prismaMock.messageDeliveryError.create).not.toHaveBeenCalled();
     });
 
     it('does NOT forward when telegramBotId is null (mock target)', async () => {
@@ -601,7 +623,13 @@ describe('TelegramBridgeService', () => {
     });
 
     describe('/start <token>', () => {
-      it('consumes the binding token and replies', async () => {
+      it('consumes the binding token and sends the start menu', async () => {
+        const boundUser = {
+          id: 'user-1',
+          telegramBotId: 'bot-1',
+          telegramChatId: '500',
+        };
+        prismaMock.user.findFirst.mockResolvedValue(boundUser);
         const update = {
           message: { text: '/start abc123', chat: { id: 500 } },
         } as any;
@@ -609,10 +637,15 @@ describe('TelegramBridgeService', () => {
         await service.handleUpdate('bot-1', update, validSecret);
 
         expect(bindingMock.consumeToken).toHaveBeenCalledWith('abc123', '500');
-        expect(senderMock.sendMessage).toHaveBeenCalledWith(
-          '500',
-          '✅ Chat linked successfully!',
-        );
+        expect(prismaMock.user.findFirst).toHaveBeenCalledWith({
+          where: { telegramBotId: 'bot-1', telegramChatId: '500' },
+        });
+        expect(chatServiceMock.sendStartMenu).toHaveBeenCalledWith(boundUser, {
+          channel: 'TELEGRAM',
+          botName: 'Kaufman Bot',
+        });
+        // The old plain confirmation text is gone.
+        expect(senderMock.sendMessage).not.toHaveBeenCalled();
       });
 
       it('replies with error message when token is invalid', async () => {
@@ -627,6 +660,7 @@ describe('TelegramBridgeService', () => {
           '600',
           '⚠️ Invalid or expired token.',
         );
+        expect(chatServiceMock.sendStartMenu).not.toHaveBeenCalled();
       });
     });
 

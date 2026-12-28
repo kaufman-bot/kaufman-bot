@@ -24,6 +24,20 @@ import { TelegramSenderRegistry } from './telegram-sender-registry.service.js';
 const TG_CALLBACK_DATA_MAX_BYTES = 64;
 
 /**
+ * Whether a Telegram edit failure only says the target message already shows
+ * the exact text + keyboard (design D5). Such an edit is a success, not a
+ * reason to fall back to a duplicate message.
+ */
+function isMessageNotModifiedError(err: unknown): boolean {
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'object' && err !== null && 'description' in err
+        ? String((err as { description?: unknown }).description ?? '')
+        : String(err);
+  return message.toLowerCase().includes('message is not modified');
+}
+/**
  * Infrastructure service that bridges the internal chat engine and the
  * Telegram Bot API. Handles both directions:
  *
@@ -149,6 +163,12 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
             // The Telegram message_id is unchanged by an edit.
             return;
           } catch (err) {
+            if (isMessageNotModifiedError(err)) {
+              // Telegram rejects an edit whose text + markup are identical:
+              // the message already shows the target screen, so treat it as
+              // a successful edit and never fall back to a duplicate.
+              return;
+            }
             this.logger.warn(
               `In-place edit of Telegram message ${tgMessageId} failed (${String(err)}); falling back to a new message`,
             );
@@ -339,22 +359,36 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     const text = message.text!;
     const chatId = String(message.chat.id);
 
-    // /start <token> — binding flow.
+    // /start <token> — binding flow. An empty token (e.g. a stray trailing
+    // space) falls through to the regular path, where `/start` opens the menu.
     if (text.startsWith('/start ')) {
       const token = text.slice(7).trim();
       if (token) {
         const bound = await this.bindingService.consumeToken(token, chatId);
+        if (bound) {
+          // Design D5: a successful binding shows the main menu instead of
+          // the old plain confirmation text. `consumeToken` has just stored
+          // the chat binding, so the bound user resolves by bot + chat id.
+          const user = await this.resolveUser(botId, chatId);
+          if (user) {
+            await this.chatService
+              .sendStartMenu(user, { channel: 'TELEGRAM', botName })
+              .catch((err) =>
+                this.logger.error(
+                  `Failed to send /start reply: ${String(err)}`,
+                ),
+              );
+          }
+          return;
+        }
         const sender = this.senderRegistry.getOrCreateSender(botId, botToken);
-        const reply = bound
-          ? '✅ Chat linked successfully!'
-          : '⚠️ Invalid or expired token.';
         await sender
-          .sendMessage(chatId, reply)
+          .sendMessage(chatId, '⚠️ Invalid or expired token.')
           .catch((err) =>
             this.logger.error(`Failed to send /start reply: ${String(err)}`),
           );
+        return;
       }
-      return;
     }
 
     // Regular text from a bound user.

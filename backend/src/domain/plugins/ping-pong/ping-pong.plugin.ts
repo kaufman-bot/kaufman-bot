@@ -1,13 +1,25 @@
 import { Injectable } from '@nestjs/common';
-import { BotPlugin, BotPluginContext } from '../bot-plugin.interface.js';
+import {
+  BotPlugin,
+  BotPluginContext,
+  BotPluginMenuEntry,
+} from '../bot-plugin.interface.js';
 
-/** Echo plugin: replies "pong" to a "ping" message. */
+/** Exact triggers: the slash command is canonical, `ping` stays an alias. */
+const TRIGGERS = ['/ping', 'ping'];
+
+/** Echo plugin: replies "pong" to a "ping" or "/ping" message. */
 @Injectable()
 export class PingPongPlugin implements BotPlugin {
   readonly name = 'ping-pong';
 
+  readonly menu: BotPluginMenuEntry = {
+    title: { en: 'Ping-Pong', ru: 'Пинг-понг' },
+    open: ({ user }) => this.handle({ user, content: '/ping', kind: 'TEXT' }),
+  };
+
   canHandle(content: string): boolean {
-    return content.trim().toLowerCase() === 'ping';
+    return TRIGGERS.includes(content.trim().toLowerCase());
   }
 
   handle(_context: BotPluginContext): string {

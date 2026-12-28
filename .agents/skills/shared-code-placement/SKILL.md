@@ -27,7 +27,9 @@ Shared code lives in dedicated homes, one level above its consumers:
   `bot-plugin.interface.ts` token stay in the `plugins/` root. **A
   service used only by one plugin lives in that plugin's folder**
   (`taxi-car-assignment.service.ts` → `plugins/taxi/`); the domain
-  `services/` folder is for use cases shared across features.
+  `services/` folder is for use cases shared across features. The
+  plugin's main-menu/navigation contract (`menu`, `editLast`,
+  `navigation`, `menu:*` ownership) is defined in `bot-plugin-menu`.
 
 ## Why
 
@@ -74,3 +76,4 @@ plugin folders `ping-pong/`, `settings/`, `taxi/`, `time/`.
 | `backend/src/domain/plugins/taxi/taxi-car-assignment.service.ts` | Reference plugin-only service placement                 |
 | `backend/src/domain/plugins/bot-plugin.interface.ts`             | Plugin contract + `BOT_PLUGINS` token (folder root)     |
 | `.agents/skills/crud-domain-structure/SKILL.md`                  | Companion rule: zone table incl. plugin folders         |
+| `.agents/skills/bot-plugin-menu/SKILL.md`                        | Companion rule: plugin main-menu/navigation contract    |
