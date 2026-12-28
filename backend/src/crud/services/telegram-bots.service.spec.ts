@@ -28,24 +28,32 @@ const makePrismaMock = () => {
   const findUnique = vi.fn();
   const updateMany = vi.fn();
   const remove = vi.fn();
+  const transaction = vi.fn();
+
+  const instance = {
+    telegramBot: {
+      create,
+      findMany,
+      findFirst,
+      findUnique,
+      updateMany,
+      delete: remove,
+    },
+    $transaction: transaction,
+  } as any;
+  transaction.mockImplementation(async (callback: (tx: unknown) => unknown) =>
+    callback(instance),
+  );
 
   return {
-    instance: {
-      telegramBot: {
-        create,
-        findMany,
-        findFirst,
-        findUnique,
-        updateMany,
-        delete: remove,
-      },
-    } as any,
+    instance,
     create,
     findMany,
     findFirst,
     findUnique,
     updateMany,
     remove,
+    transaction,
   };
 };
 
@@ -57,6 +65,8 @@ function baseRow(overrides: Record<string, unknown> = {}) {
     botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
     botUsername: 'support_bot',
     isActive: true,
+    pluginType: 'CHAT',
+    isLoginActive: false,
     webhookSecret: 'secret-abc',
     settings: { greeting: 'hello' },
     createdAt: new Date('2026-01-01T00:00:00Z'),
@@ -234,6 +244,314 @@ describe('TelegramBotsService', () => {
         ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
         ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
       );
+    });
+  });
+
+  describe('pluginType and login-active invariants', () => {
+    it('defaults pluginType to CHAT and isLoginActive to false on create', async () => {
+      prisma.create.mockResolvedValue(baseRow());
+
+      await service.create('admin-1', {
+        name: 'Support Bot',
+        botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+      });
+
+      expect(prisma.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          pluginType: 'CHAT',
+          isLoginActive: false,
+        }),
+      });
+    });
+
+    it('creates an AUTH bot with the requested pluginType', async () => {
+      prisma.create.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', isLoginActive: false }),
+      );
+
+      const result = await service.create('admin-1', {
+        name: 'Login bot',
+        botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+        pluginType: 'AUTH',
+      });
+
+      expect(prisma.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ pluginType: 'AUTH' }),
+      });
+      expect(result.pluginType).toBe('AUTH');
+      expect(result.isLoginActive).toBe(false);
+    });
+
+    it('creates a MIXED bot with the requested pluginType', async () => {
+      prisma.create.mockResolvedValue(
+        baseRow({ pluginType: 'MIXED', isLoginActive: false }),
+      );
+
+      const result = await service.create('admin-1', {
+        name: 'Mixed bot',
+        botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+        botUsername: 'mixed_bot',
+        pluginType: 'MIXED',
+      });
+
+      expect(prisma.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ pluginType: 'MIXED' }),
+      });
+      expect(result.pluginType).toBe('MIXED');
+      expect(result.isLoginActive).toBe(false);
+    });
+
+    it('rejects an invalid pluginType on create without touching storage', async () => {
+      await expectDomainError(
+        service.create('admin-1', {
+          name: 'Bot',
+          botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+          pluginType: 'OTHER' as never,
+        }),
+        ERROR_CODES.TELEGRAM_BOT_PLUGIN_TYPE_INVALID,
+        ERROR_MESSAGES.TELEGRAM_BOT_PLUGIN_TYPE_INVALID,
+      );
+      expect(prisma.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects creating an ineligible bot as login active', async () => {
+      await expectDomainError(
+        service.create('admin-1', {
+          name: 'Chat bot',
+          botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+          botUsername: 'chat_bot',
+          pluginType: 'CHAT',
+          isLoginActive: true,
+        }),
+        ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+      );
+      expect(prisma.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects login active create for an AUTH bot without username or disabled', async () => {
+      await expectDomainError(
+        service.create('admin-1', {
+          name: 'Login bot',
+          botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+          pluginType: 'AUTH',
+          isLoginActive: true,
+        }),
+        ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+      );
+      await expectDomainError(
+        service.create('admin-1', {
+          name: 'Login bot',
+          botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+          botUsername: 'login_bot',
+          pluginType: 'AUTH',
+          isActive: false,
+          isLoginActive: true,
+        }),
+        ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+      );
+      expect(prisma.create).not.toHaveBeenCalled();
+    });
+
+    it('resets other login-active bots in the same transaction on create', async () => {
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+      prisma.create.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', isLoginActive: true }),
+      );
+
+      const result = await service.create('admin-1', {
+        name: 'Login bot',
+        botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+        botUsername: 'login_bot',
+        pluginType: 'AUTH',
+        isLoginActive: true,
+      });
+
+      expect(prisma.transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.updateMany).toHaveBeenCalledWith({
+        where: { isLoginActive: true },
+        data: { isLoginActive: false },
+      });
+      expect(prisma.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          pluginType: 'AUTH',
+          isLoginActive: true,
+        }),
+      });
+      expect(result.isLoginActive).toBe(true);
+    });
+
+    it('allows login active create for an active MIXED bot with username', async () => {
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+      prisma.create.mockResolvedValue(
+        baseRow({ pluginType: 'MIXED', isLoginActive: true }),
+      );
+
+      const result = await service.create('admin-1', {
+        name: 'Mixed login bot',
+        botToken: '123456789:AAHabcdefghijklmnopqrstuvwxyz',
+        botUsername: 'mixed_login_bot',
+        pluginType: 'MIXED',
+        isLoginActive: true,
+      });
+
+      expect(prisma.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          pluginType: 'MIXED',
+          isLoginActive: true,
+        }),
+      });
+      expect(result.isLoginActive).toBe(true);
+    });
+
+    it('rejects an invalid pluginType on update', async () => {
+      await expectDomainError(
+        service.update('admin-1', 'bot-1', {
+          pluginType: 'NOPE' as never,
+        }),
+        ERROR_CODES.TELEGRAM_BOT_PLUGIN_TYPE_INVALID,
+        ERROR_MESSAGES.TELEGRAM_BOT_PLUGIN_TYPE_INVALID,
+      );
+      expect(prisma.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects enabling login active for a CHAT bot without changes', async () => {
+      prisma.findFirst.mockResolvedValue(baseRow());
+
+      await expectDomainError(
+        service.update('admin-1', 'bot-1', { isLoginActive: true }),
+        ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+      );
+      expect(prisma.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects enabling login active when disabling the bot in the same patch', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', botUsername: 'login_bot' }),
+      );
+
+      await expectDomainError(
+        service.update('admin-1', 'bot-1', {
+          isActive: false,
+          isLoginActive: true,
+        }),
+        ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+      );
+      expect(prisma.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('rejects enabling login active when clearing botUsername in the same patch', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', botUsername: 'login_bot' }),
+      );
+
+      await expectDomainError(
+        service.update('admin-1', 'bot-1', {
+          botUsername: null,
+          isLoginActive: true,
+        }),
+        ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+      );
+      expect(prisma.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('enables login active and resets other bots in a transaction', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({
+          pluginType: 'AUTH',
+          botUsername: 'login_bot',
+          isLoginActive: false,
+        }),
+      );
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.update('admin-1', 'bot-1', { isLoginActive: true });
+
+      expect(prisma.transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.updateMany).toHaveBeenNthCalledWith(1, {
+        where: { isLoginActive: true, id: { not: 'bot-1' } },
+        data: { isLoginActive: false },
+      });
+      expect(prisma.updateMany).toHaveBeenNthCalledWith(2, {
+        where: { id: 'bot-1', ownerId: 'admin-1' },
+        data: { isLoginActive: true },
+      });
+    });
+
+    it('auto-resets isLoginActive when the bot is disabled', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', isLoginActive: true }),
+      );
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.update('admin-1', 'bot-1', { isActive: false });
+
+      expect(prisma.updateMany).toHaveBeenCalledWith({
+        where: { id: 'bot-1', ownerId: 'admin-1' },
+        data: { isActive: false, isLoginActive: false },
+      });
+      expect(prisma.transaction).not.toHaveBeenCalled();
+    });
+
+    it('auto-resets isLoginActive when switching the type to CHAT', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', isLoginActive: true }),
+      );
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.update('admin-1', 'bot-1', { pluginType: 'CHAT' });
+
+      expect(prisma.updateMany).toHaveBeenCalledWith({
+        where: { id: 'bot-1', ownerId: 'admin-1' },
+        data: { pluginType: 'CHAT', isLoginActive: false },
+      });
+    });
+
+    it('auto-resets isLoginActive when botUsername is cleared', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', isLoginActive: true }),
+      );
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.update('admin-1', 'bot-1', { botUsername: null });
+
+      expect(prisma.updateMany).toHaveBeenCalledWith({
+        where: { id: 'bot-1', ownerId: 'admin-1' },
+        data: { botUsername: null, isLoginActive: false },
+      });
+    });
+
+    it('keeps isLoginActive when unrelated fields change for an eligible bot', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', isLoginActive: true }),
+      );
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.update('admin-1', 'bot-1', { name: 'Renamed' });
+
+      expect(prisma.updateMany).toHaveBeenCalledWith({
+        where: { id: 'bot-1', ownerId: 'admin-1' },
+        data: { name: 'Renamed' },
+      });
+    });
+
+    it('allows turning isLoginActive off manually', async () => {
+      prisma.findFirst.mockResolvedValue(
+        baseRow({ pluginType: 'AUTH', isLoginActive: true }),
+      );
+      prisma.updateMany.mockResolvedValue({ count: 1 });
+
+      await service.update('admin-1', 'bot-1', { isLoginActive: false });
+
+      expect(prisma.updateMany).toHaveBeenCalledWith({
+        where: { id: 'bot-1', ownerId: 'admin-1' },
+        data: { isLoginActive: false },
+      });
     });
   });
 

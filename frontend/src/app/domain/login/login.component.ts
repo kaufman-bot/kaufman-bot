@@ -1,8 +1,9 @@
 import { CommonModule } from '@angular/common';
-import { Component, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { SessionService } from '../../session.service';
+import { TelegramLoginService } from './telegram-login.service';
 
 @Component({
   selector: 'app-login',
@@ -50,6 +51,30 @@ import { SessionService } from '../../session.service';
             }
           </button>
         </form>
+
+        @if (!session.isAuthenticated() && telegramLogin.enabled()) {
+          <div class="telegram-login">
+            <div class="separator"><span>или</span></div>
+            <button
+              type="button"
+              class="btn-telegram"
+              [disabled]="loading() || telegramLogin.isWaiting()"
+              (click)="onTelegramLogin()"
+            >
+              Войти с помощью Telegram
+            </button>
+            @if (telegramLogin.isWaiting()) {
+              <p class="telegram-status" role="status">
+                {{ telegramWaitingMessage() }}
+              </p>
+            }
+            @if (telegramLogin.status() === 'error' && telegramLogin.error()) {
+              <div class="error-message telegram-error" role="alert">
+                {{ telegramLogin.error() }}
+              </div>
+            }
+          </div>
+        }
       </div>
     </div>
   `,
@@ -149,17 +174,73 @@ import { SessionService } from '../../session.service';
         background: #ccc;
         cursor: not-allowed;
       }
+
+      .telegram-login {
+        margin-top: 0.5rem;
+      }
+
+      .separator {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        margin: 1rem 0;
+        color: #888;
+        font-size: 0.85rem;
+      }
+
+      .separator::before,
+      .separator::after {
+        content: '';
+        flex: 1;
+        height: 1px;
+        background: #e2e8f0;
+      }
+
+      .btn-telegram {
+        background: #2aabee;
+      }
+
+      .btn-telegram:hover:not(:disabled) {
+        background: #229ed9;
+      }
+
+      .telegram-status {
+        margin: 0.75rem 0 0 0;
+        color: #4a5568;
+        font-size: 0.85rem;
+      }
+
+      .telegram-error {
+        margin-top: 0.75rem;
+        margin-bottom: 0;
+      }
     `,
   ],
 })
-export class LoginComponent {
-  private session = inject(SessionService);
+export class LoginComponent implements OnInit {
+  readonly session = inject(SessionService);
   private router = inject(Router);
   private route = inject(ActivatedRoute);
+  readonly telegramLogin = inject(TelegramLoginService);
 
   apiKey = this.session.storedApiKey() ?? '';
   loading = signal(false);
   error = signal<string | null>(null);
+
+  readonly telegramWaitingMessage = computed(() => {
+    const botName = this.telegramLogin.botName();
+    return botName
+      ? `Откройте Telegram и подтвердите вход в боте «${botName}». Ожидаем подтверждение…`
+      : 'Откройте Telegram и подтвердите вход в боте. Ожидаем подтверждение…';
+  });
+
+  ngOnInit(): void {
+    this.telegramLogin.loadConfig();
+  }
+
+  onTelegramLogin(): void {
+    this.telegramLogin.startLogin();
+  }
 
   /**
    * True when the field was prefilled from the key saved in the browser: the

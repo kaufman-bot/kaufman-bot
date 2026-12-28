@@ -217,6 +217,7 @@ await app.listen(process.env.PORT ?? 3000);
 | `/api/v1/time`, `/api/v1/time/stream`                                          | SSE серверного времени (публичный)                            |
 | `/api/v1/health`                                                               | Health-check (публичный)                                      |
 | `/api/v1/auth/register`, `/auth/login`                                         | Публичные точки входа                                         |
+| `/api/v1/auth/telegram`, `/auth/telegram/sessions*`                            | Публичный вход через Telegram (конфигурация, сессия, опрос)   |
 | `/api/v1/auth/me`, `PATCH /auth/me`                                            | Профиль по `x-api-key`                                        |
 | `/api/v1/api-keys*`                                                            | CRUD ключей владельца                                         |
 | `/api/v1/admin/users*`                                                         | Админ-эндпоинты под `AdminGuard`                              |
@@ -226,7 +227,7 @@ await app.listen(process.env.PORT ?? 3000);
 | `/api/v1/mock-bot/presets*`                                                    | CRUD button-presets с owner-scope                             |
 | `/api/v1/telegram/bots*`                                                       | CRUD Telegram-ботов с owner-scope                             |
 | `/api/v1/admin/users/:id/telegram-target`                                      | Назначение/сброс цели транспорта (ADMIN)                      |
-| `/api/v1/telegram/launch`                                                      | Deep-link привязки (AUTH, возвращает url+token)               |
+| `/api/v1/telegram/launch`                                                      | Deep-link привязки из «Профиля» (AUTH, возвращает url+token)  |
 | `/api/telegram/webhook/:botId`                                                 | Публичный приём Telegram-обновлений (VERSION_NEUTRAL)         |
 | `/swagger`                                                                     | Swagger UI (без `/api/v1`)                                    |
 | `/api/v1/taxi/cities`, `taxi/services`, `taxi/dynamic-steps*`, `taxi/drivers*` | Справочники такси, шаги визарда и водители с машинами (ADMIN) |
@@ -323,7 +324,9 @@ e2e-тесты (ActivityHelper поверх SDK)
 | `Message`              | `conversationId`, `senderRole` (`USER`/`BOT`), `kind` (`TEXT`/`BUTTON`), `content`, **`buttons: Json?`**, **снимок канала `channel`/`botName`/`operatorEmail`**, `readAt?`                                                                                                                                                          |
 | `BotPluginTask`        | Outbox-строка: `messageId` unique, `status` enum `PENDING`/`PROCESSING`/`DONE`, индекс `[status, updatedAt]`                                                                                                                                                                                                                        |
 | `ButtonPreset`         | `ownerId` FK, `name`, `buttons: Json` — набор inline-кнопок, принадлежащий ADMIN-пользователю                                                                                                                                                                                                                                       |
-| `TelegramBot`          | `ownerId` FK → User (`onDelete: Cascade`), `name`, `botToken`, `botUsername?`, `isActive`, `webhookSecret` (cuid), `settings: Json?` — Telegram-бот оператора                                                                                                                                                                       |
+| `TelegramBot`          | `ownerId` FK → User (`onDelete: Cascade`), `name`, `botToken`, `botUsername?`, `isActive`, **`pluginType`** (`CHAT`/`AUTH`/`MIXED`, default `CHAT`), **`isLoginActive`** (default `false`, индекс — не более одного активного для входа бота в системе), `webhookSecret` (cuid), `settings: Json?` — Telegram-бот оператора         |
+| `TelegramLoginSession` | `hash` unique (SHA-256 дайджест сырого одноразового хэша), FK → бот (`onDelete: Cascade`), `status` (`PENDING`/`CONFIRMED`/`CONSUMED`; `EXPIRED` вычисляется по `expiresAt`), `expiresAt`, `userId?`, `apiKeyId?` (`SetNull`), `confirmedAt?`, `consumedAt?` — браузерная сессия входа через Telegram                               |
+| `TelegramAuthIdentity` | `telegramUserId` unique, FK → `User` (`onDelete: Cascade`), индекс по `userId` — связь Telegram-аккаунта с пользователем сайта                                                                                                                                                                                                      |
 | `TelegramBindingToken` | `token` unique (крипто-случайный), `userId`, `telegramBotId`, `expiresAt`, `usedAt?` — одноразовый токен привязки chat                                                                                                                                                                                                              |
 | `TaxiCity`             | Город маршрута: `name` unique, **`distanceKm`** (километраж от первой точки — вход авторасчёта цен, D5), `isActive`, `sortOrder`                                                                                                                                                                                                    |
 | `TaxiExtraService`     | Доп. услуга визарда: `name` unique, `surcharge`, **`isCarFeature`** — услуга-возможность машины (m-n `TaxiCar.features`); не-возможности подбор машины не ограничивают                                                                                                                                                              |
@@ -380,11 +383,23 @@ e2e-тесты (ActivityHelper поверх SDK)
 Расширение точки «бот отвечает на сообщения пользователя». Полный контракт:
 
 - Интерфейс
-  `BotPlugin { name; handlesCallbacks?; canHandle(content, kind); handle({user, content, kind}) }`
+  `BotPlugin { name; menu?; handlesCallbacks?; canHandle(content, kind); handle({user, content, kind}) }`
   — [`backend/src/domain/plugins/bot-plugin.interface.ts`](../backend/src/domain/plugins/bot-plugin.interface.ts).
   Ответ — `BotPluginReply` (`string` или `{ text, buttons }`, когда ответ несёт
   inline-клавиатуру; объектная форма может нести `editLast: true` —
-  «обнови последнее BOT-сообщение вместо добавления нового»).
+  «обнови последнее BOT-сообщение вместо добавления нового» — и
+  `navigation: true` — «это навигационный экран плагина»).
+- `menu` (`BotPluginMenuEntry`: `title` по языкам `en`/`ru` + `open({ user })`)
+  — явное объявление пункта главного меню; без него плагин в меню не попадает
+  и работает по прежнему контракту. Все четыре встроенных плагина объявляют
+  пункт меню: `ping-pong`, `time`, `settings`, `taxi`. Слэш-команды плагинов:
+  `/ping` и `/time` (голые алиасы `ping`/`time` сохранены), `/settings`, `/taxi`.
+- Главное меню — модуль
+  [`backend/src/domain/plugins/main-menu/main-menu.ts`](../backend/src/domain/plugins/main-menu/main-menu.ts)
+  поверх реестра плагинов (design D1): локализованные тексты описания бота и
+  кнопки «Перейти в главное меню» (`Back to main menu`), сборка кнопок
+  `menu:open:<name>` в порядке регистрации, распознавание `/start` /
+  `menu:home` / `menu:open:*`. Само меню — часть ядра диспетчера, а не плагин.
 - `kind` (`BotPluginSourceKind` = `TEXT` / `BUTTON`) различает набранный текст
   и payload нажатой кнопки. Нажатия доходят **только** до плагинов, объявивших
   `handlesCallbacks = true`; иначе диспетчер даже не вызывает `canHandle`,
@@ -397,30 +412,41 @@ e2e-тесты (ActivityHelper поверх SDK)
 
 Поток `dispatchAndReply(conversationId, user, content, messageId, kind)`:
 
-1. `prisma.botPluginTask.updateMany({ messageId, status: PENDING } →
-PROCESSING)` — cluster-safe захват; `count === 0` → задача уже занята.
-2. Ищем `plugins.find((p) => (kind === 'TEXT' || p.handlesCallbacks === true)
+1. `prisma.botPluginTask.updateMany({ messageId, status: PENDING }` →
+   PROCESSING)`— cluster-safe захват;`count === 0` → задача уже занята.
+2. Перехват главного меню **до выбора плагина**: текстовый `/start` (trim, без
+   учёта регистра) → новая реплика меню; кнопка `menu:home` → та же реплика с
+   `editLast: true`; кнопка `menu:open:<name>` → `menu.open({ user })`
+   целевого плагина, принудительный `editLast: true` и кнопка возврата;
+   неизвестный/удалённый плагин → предупреждение в лог и меню с `editLast: true`.
+   Реплики меню кнопку возврата не получают.
+3. Иначе ищем `plugins.find((p) => (kind === 'TEXT' || p.handlesCallbacks === true)
 && p.canHandle(content, kind))`.
-3. Если совпадения нет — `completeTask(messageId)` (DONE), выходим без reply.
-4. `plugin.handle({user, content, kind})` в `try/catch`:
+4. Если совпадения нет — `completeTask(messageId)` (DONE), выходим без reply.
+5. `plugin.handle({user, content, kind})` (для `menu:open` — `menu.open`) в
+   `try/catch`:
    - ошибка плагина → `Logger.error` + `completeTask(messageId)` **без reply**
      (изоляция — падающий плагин не влияет на пользователя и не ретраится);
-   - успех → ответ проходит `prepareReply` (текст после trim обязан непустым,
-     кнопки — тот же `buttonsSchema`, что и клавиатуры оператора
-     (`parseOrThrow(buttonsSchema, ...)`)); невалидный ответ = `Logger.error` +
-     закрытая задача **без
+   - успех → для навигационной реплики (`navigation: true` или `editLast: true`,
+     а также любого старта из `menu:open:*`) диспетчер добавляет последней
+     локализованную кнопку `menu:home` (если кнопок не было — она становится
+     единственной); затем ответ проходит `prepareReply` (текст после trim обязан
+     непустым, кнопки — тот же `buttonsSchema`, что и клавиатуры оператора
+     (`parseOrThrow(buttonsSchema, ...)`), поэтому лимит 12 кнопок считается
+     уже с кнопкой возврата); невалидный ответ = `Logger.error` + закрытая
+     задача **без
      сообщения**, частичных ответов не бывает;
    - валидный → `$transaction` + `botPluginTask.updateMany(PROCESSING → DONE)`;
      тело транзакции зависит от `editLast`: без него — `message.create(
 senderRole=BOT, content, buttons)`, с ним — обновление последнего
      `BOT`-сообщения диалога (новые `content` + снимок `buttons`), цели нет —
      фолбэк `message.create`.
-5. `chatEvents.publish(ChatEvent)` — та же шина, что у `MockBotService.replyAsBot`;
+6. `chatEvents.publish(ChatEvent)` — та же шина, что у `MockBotService.replyAsBot`;
    в событие кладутся и `buttons` ответа; правка несёт `edited: true` и
    `messageId` переписанной строки.
-6. `processPendingTask` восстанавливает `kind` из `message.kind`
+7. `processPendingTask` восстанавливает `kind` из `message.kind`
    (`BUTTON → 'BUTTON'`), поэтому sweep приводит к тому же плагину, что и
-   живой путь.
+   живой путь (меню/кнопки `menu:*` — обычные USER-сообщения с outbox-задачей).
 
 Восстановление после рестартов:
 
@@ -457,27 +483,37 @@ this.prisma.$transaction(async (tx) => {
 одинаково для набранного текста и для нажатия кнопки. Никакого «потерянного»
 сообщения, если сервер упадёт между INSERT-ом и publish'ем.
 
-Добавление нового плагина:
+Добавление нового плагина (полный чек-лист —
+[`.agents/skills/bot-plugin-menu/SKILL.md`](../.agents/skills/bot-plugin-menu/SKILL.md)):
 
 1. Папка `backend/src/domain/plugins/<name>/` — класс `BotPlugin` + юнит-тест
    рядом (сервис, нужный только этому плагину, живёт там же).
-2. Провайдер в `AppModule.providers`.
-3. Элемент `inject`-списка в `BOT_PLUGINS`-`useFactory` (позиция = приоритет).
-4. `handlesCallbacks = true` — только если плагин правда реагирует на нажатия
+2. Объявить `menu` (`title` на `en`/`ru` + `open`), если плагин виден в
+   главном меню (все пользовательские плагины; `open` возвращает стартовый
+   экран в любом состоянии пользователя).
+3. Провайдер в `AppModule.providers`.
+4. Элемент `inject`-списка в `BOT_PLUGINS`-`useFactory` (позиция = приоритет
+   и порядок кнопок главного меню).
+5. `handlesCallbacks = true` — только если плагин правда реагирует на нажатия
    кнопок; текстовые плагины его не объявляют.
-5. `ChatService` и `BotPluginsService` **не трогаем**.
+6. Навигационные экраны помечать `navigation: true` (а правку на месте — ещё
+   и `editLast: true`), терминальные ответы оставлять строками без флагов;
+   ручную кнопку `menu:home` и payload'ы `menu:*` не добавлять — их ведёт ядро
+   главного меню. Клавиатура вместе с автоматической кнопкой меню обязана
+   укладываться в 12 кнопок (`buttonsSchema`), `callbackData` — ≤ 64 байт
+   Telegram; строки локализуются на `en`/`ru`.
+7. `ChatService` и `BotPluginsService` **не трогаем**.
+8. Юнит- и e2e-тесты на объявление меню, `/start` → `menu:open:<name>` →
+   возврат в меню и на отсутствие кнопки у терминальных реплик.
 
 `SettingsPlugin`
 ([`backend/src/domain/plugins/settings/settings.plugin.ts`](../backend/src/domain/plugins/settings/settings.plugin.ts))
-— первый плагин с `handlesCallbacks = true`: `/settings` рендерит экран
-настроек с кнопками поддерживаемых языков (текущий помечен `✓ `), а нажатие
-`settings:language:<en|ru>` сохраняет язык и подтверждает смену уже на новом
-языке. Вся область `settings:language:` принадлежит этому плагину, поэтому и
+— первый плагин с `handlesCallbacks = true`: `/settings` (и кнопка главного меню) открывает экран настроек новым навигационным сообщением (`navigation: true`) с кнопками поддерживаемых языков (текущий помечен `✓ `), а нажатие `settings:language:<en|ru>` сохраняет язык и подтверждает смену уже на новом языке. Ответы на кнопки переписывают экран на месте (`editLast: true`, `navigation: true`) — экран настроек живёт одним «пузырём» и получает автоматическую кнопку «Перейти в главное меню»; сам `/settings` остаётся новым сообщением. Вся область `settings:language:` принадлежит этому плагину, поэтому и
 код вне перечня (`settings:language:de`, пустой код, список `ru,en`) даёт
 ответ — сообщение об отказе на том активном языке, который остался, без
 записи в профиль; payload чужих областей (`ping`, `presets:*`,
-`settings:lang:*`) по-прежнему молчат. Отказ — обычный reply: он приходит
-отдельным `BOT`-сообщением (история + SSE, при падении процесса —
+`settings:lang:*`) по-прежнему молчат. Отказ — обычный навигационный reply: он
+переписывает сообщение настроек (история + SSE, при падении процесса —
 recovery-sweep), поэтому HTTP-отклик нажатия остаётся `201` и текста ошибки не
 содержит. Тексты живут в таблице `{ en, ru }` внутри плагина — общий i18n для
 остальных строк отложен, см. [`../BACKLOG.md`](../BACKLOG.md).
@@ -505,13 +541,17 @@ recovery-sweep), поэтому HTTP-отклик нажатия остаётс�
 (страница 1 шагов ≥ 2) откатывает курсор на шаг назад; возврат на
 динамический шаг сбрасывает его ответ, на фиксированный — сохраняет поля;
 повторный выбор сбрасывает нижестоящие ответы (`serviceIds` включая).
-Шаги-словари пагинируются по 8 пунктов (`taxi:page:<n>` с клэмпом страниц,
-`taxi:svc:<id>:<page>` несёт страницу toggle-а) — словарь любого размера
-укладывается в лимит `MAX_BUTTONS = 12`. Навигационные ветки (шаги, страницы,
-toggle услуг, «Готово») возвращают `editLast: true` — визард живёт одним
-переписываемым «пузырём» (SSE-события несут `edited`/`messageId`), терминальные
-реплики (отказы, «визард не активен», `taxi:cancel`) приходят новыми
-сообщениями.
+Шаги-словари пагинируются по 7 пунктов (`taxi:page:<n>` с клэмпом страниц,
+`taxi:svc:<id>:<page>` несёт страницу toggle-а) — 7 пунктов + «Назад»/«Далее» +
+«Готово» + «Отмена» + автоматическая кнопка меню укладываются в лимит
+`MAX_BUTTONS = 12`. Все экраны визарда (вход `/taxi`, шаги, страницы,
+toggle услуг, «Готово», подтверждение) помечены `navigation: true` —
+диспетчер добавляет «Перейти в главное меню»; навигационные ветки (шаги,
+страницы, toggle услуг, «Готово») дополнительно возвращают `editLast: true` —
+визард живёт одним переписываемым «пузырём» (SSE-события несут
+`edited`/`messageId`), а терминальные реплики (отказы, «визард не активен»,
+`taxi:cancel`) остаются строками и приходят новыми сообщениями без кнопки
+меню.
 Подтверждение одной транзакцией
 считает цену пары (`TaxiPriceMatrixService.pairPrice`), наценки услуг и
 подбирает машину (`TaxiCarAssignmentService.findFreeCar` — вместимость только
@@ -556,6 +596,48 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
 [`backend/src/domain/services/telegram-bridge.service.ts`](../backend/src/domain/services/telegram-bridge.service.ts)
 — инфраструктурный сервис, связывающий внутренний chat-движок с Telegram Bot API.
 
+**Типы плагинов бота и активный бот для входа:**
+
+- `TelegramBot.pluginType` делит ботов на `CHAT` (обычный чат-бот,
+  обрабатывается мостом), `AUTH` (бот-авторизатор для входа через Telegram) и
+  `MIXED` (тот же бот обслуживает и обычный чат, и вход через Telegram).
+  Новые и существующие до миграции боты получают `CHAT` по умолчанию.
+- `TelegramBot.isLoginActive` отмечает единственного активного бота для входа.
+  Установить `true` можно только боту с `pluginType=AUTH` или `MIXED`,
+  `isActive=true` и непустым `botUsername`; иначе CRUD отвечает `400` без
+  изменений. Включение выполняется в транзакции: сброс `isLoginActive=false` у
+  всех остальных ботов и обновление целевого.
+- При выключении бота (`isActive=false`), смене типа на `CHAT`, очистке
+  `botUsername` признак `isLoginActive` сбрасывается автоматически; удаление
+  активного бота просто убирает строку. Публичный выбор активного бота для
+  входа: `isLoginActive=true AND isActive=true AND pluginType IN (AUTH, MIXED) AND botUsername IS NOT NULL`.
+
+**Вход через Telegram (`AUTH`/`MIXED`-бот):**
+
+- Публичные эндпоинты без `ApiKeyGuard` (`TelegramLoginController`):
+  `GET /api/v1/auth/telegram` (доступность и данные активного бота),
+  `POST /api/v1/auth/telegram/sessions` (сырой 43-символьный хэш,
+  deep-link `https://t.me/<botUsername>?start=<хэш>`, TTL 10 минут; в БД
+  пишется только SHA-256-дайджест; `400` без активного бота) и
+  `GET /api/v1/auth/telegram/sessions/:hash` (`PENDING`/`CONFIRMED` с
+  одноразовой выдачей секрета `apiKey` через атомарный перевод в `CONSUMED`/
+  `CONSUMED`/вычисляемый `EXPIRED`; `404` для неизвестного хэша).
+- `TelegramAuthPlugin` (`domain/plugins/auth/telegram-auth.plugin.ts`)
+  обрабатывает `/start <хэш>` (для `AUTH`-бота — все обновления, для `MIXED` —
+  только `/start <payload>`, не распознанный как токен привязки чата) через
+  `TelegramLoginService.confirmLogin`: в
+  одной транзакции сессия `PENDING → CONFIRMED`, поиск/создание
+  `TelegramAuthIdentity` и активного пользователя `USER`
+  (`telegram-<id>@telegram.local`, случайный пароль), выпуск ключа
+  `Telegram login` и привязка чата к боту только при пустой цели; любой сбой
+  откатывает всю транзакцию. Остальной текст и нажатия кнопок получают
+  короткую подсказку, `ChatService`/`BOT_PLUGINS` не вызываются.
+- Ответы бота авторизации отправляются best-effort с коротким таймаутом
+  (`AUTH_REPLY_TIMEOUT_MS`): недоступность Telegram логируется и не откатывает
+  подтверждённый вход. У публичных эндпоинтов входа нет rate limiting —
+  ограничение вынесено в бэклог (хэш 256-битный, сессии короткоживущие и
+  одноразовые).
+
 **Поток вебхука:**
 
 - `TelegramWebhookController` (`POST /api/telegram/webhook/:botId`,
@@ -564,6 +646,13 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
   `TelegramBot.webhookSecret`. Несовпадение → `403`, update не обрабатывается.
 - `VERSION_NEUTRAL` гарантирует стабильность URL: уже зарегистрированные в
   Telegram вебхуки не «отвалятся» при переходе API на v2.
+- После проверки секрета и `isActive` мост маршрутизирует обновление по
+  `pluginType`: `AUTH` уходит обработчику из токена
+  `TELEGRAM_BOT_UPDATE_HANDLERS` (`TelegramAuthPlugin`); `CHAT` остаётся на
+  существующей логике сообщений/callback без изменений; `MIXED` обрабатывается
+  чат-мостом как `CHAT`, но `/start <payload>`, не являющийся валидным токеном
+  привязки чата, передаётся в `AUTH`-обработчик (подтверждение входа или его
+  подсказка).
 
 **Исходящие (BOT → Telegram):**
 
@@ -578,15 +667,25 @@ toggle услуг, «Готово») возвращают `editLast: true` — �
   `callbackData` > 64 **байт** в разметку не кладутся (лимит Telegram), чтобы
   `sendMessage` не получил `400`.
 - Правки (`ChatEvent` с `edited: true`) доставляются через `editMessageText`
-  по сохранённому `telegramMessageId` BOT-строки; без id или при отказе
-  Telegram — фолбэк новым сообщением с обратной записью нового id.
-- Реестр `TelegramSender` (grammy `Bot` per bot id) кешируется; при смене
-  токена (`invalidateSender`) пересоздаётся.
+  по сохранённому `telegramMessageId` BOT-строки; ошибка Telegram
+  «message is not modified» (текст и клавиатура уже совпадают) считается
+  успешной правкой без фолбэка, а без id или при любом другом отказе —
+  фолбэк новым сообщением с обратной записью нового id.
+- Реестр `TelegramSender` (grammy `Bot` per bot id) вынесен в общий
+  `TelegramSenderRegistry` (`domain/services/telegram-sender-registry.service.ts`)
+  и кешируется; им пользуются и мост, и `TelegramAuthPlugin`. При смене
+  токена (`invalidateSender`) сендер пересоздаётся.
 
 **Входящие (Telegram → internal):**
 
 - `/start <token>` → `TelegramBindingService.consumeToken(token, chatId)` →
-  `user.telegramChatId = chatId` + подтверждение в чат.
+  `user.telegramChatId = chatId`, затем `ChatService.sendStartMenu(user,
+{ channel: 'TELEGRAM', botName })` — стартовое главное меню (описание +
+  кнопки плагинов) сохраняется BOT-сообщением и уходит в Telegram по
+  исходящей подписке вместо прежнего текста «Chat linked successfully!»;
+  невалидный/истёкший токен → `⚠️ Invalid or expired token.` без меню.
+- Голый `/start` от привязанного `chatId` — обычный текстовый путь в
+  диспетчер, его ответ-меню сохраняется и доставляется с кнопками.
 - Текст от привязанного `chatId` → тот же outbox-путь, что
   `ChatService.sendMessage(user, text, { channel: 'TELEGRAM', botName })`
   (без `source` — `WEB`); ответ бота уходит по исходящей подписке.
@@ -626,16 +725,18 @@ Standalone-компоненты + `signal()` + `@if/@for`-контроль. Ко
   `sdk-client.ts` (клиент с x-api-key и 401→expire) и `sdk-error.ts`
   (`unwrap` → `TaxiApiError` с человекочитаемым русским сообщением).
 - **`src/app/domain/`** — доменные экраны: `chat/`, `dashboard/`, `login/`,
-  `mock-bot/`, `taxi/` (страницы orders/prices, `taxi-pricing.service.ts`,
-  `taxi-orders.service.ts`). Домен переиспользует `crud/sdk-*` — правило
+  `profile/`, `mock-bot/`, `taxi/` (страницы orders/prices,
+  `taxi-pricing.service.ts`, `taxi-orders.service.ts`). Страница `/profile`
+  показывает данные аккаунта и кнопку «Привязать Telegram» (запускает
+  `POST /api/v1/telegram/launch`). Домен переиспользует `crud/sdk-*` — правило
   «domain → crud разрешён, crud → domain запрещено» то же, что на бэкенде.
 
 Ключевые места:
 
 - [`frontend/src/app/app.routes.ts`](../frontend/src/app/app.routes.ts) —
-  `/login`, `/chat`, `/mock-bot`, `/telegram-bots`, `/taxi` (админ-раздел
-  такси: layout-шелл под `requireAdminGuard` + семь lazy-дочерних страниц),
-  дашборд под `requireAuthGuard`.
+  `/login`, `/chat`, `/profile`, `/mock-bot`, `/telegram-bots`, `/taxi`
+  (админ-раздел такси: layout-шелл под `requireAdminGuard` + семь
+  lazy-дочерних страниц), дашборд под `requireAuthGuard`.
 - `SessionService` — signal + `localStorage`; `restore()` (идемпотентный,
   вызывается из `provideAppInitializer`, а не из конструктора —
   см. [http-in-constructor-interceptor-cycle](pitfalls.md#http-in-constructor-interceptor-cycle))

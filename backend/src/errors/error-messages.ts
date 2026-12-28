@@ -59,7 +59,7 @@ export const ERROR_MESSAGES = {
   // Telegram bots (crud).
   TELEGRAM_BOT_NOT_FOUND: 'Telegram bot not found',
   TELEGRAM_BOT_UPDATE_EMPTY:
-    'Update requires at least one of name, botToken, botUsername, settings, isActive',
+    'Update requires at least one of name, botToken, botUsername, pluginType, isLoginActive, settings, isActive',
   TELEGRAM_BOT_NAME_EMPTY: 'Bot name cannot be empty',
   TELEGRAM_BOT_NAME_TOO_LONG: (max: number) =>
     `Bot name exceeds ${max} characters`,
@@ -69,6 +69,10 @@ export const ERROR_MESSAGES = {
   TELEGRAM_BOT_USERNAME_TOO_LONG: (max: number) =>
     `Bot username exceeds ${max} characters`,
   TELEGRAM_BOT_SETTINGS_INVALID: 'settings must be a JSON object or null',
+  TELEGRAM_BOT_PLUGIN_TYPE_INVALID:
+    'pluginType must be one of: CHAT, AUTH, MIXED',
+  TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE:
+    'Bot can be login active only when pluginType is AUTH or MIXED, isActive is true and botUsername is set',
   // Users.
   USER_SELF_DELETE_FORBIDDEN: 'You cannot delete your own account',
   USER_NOT_FOUND: 'User not found',
@@ -114,6 +118,9 @@ export const ERROR_MESSAGES = {
   TELEGRAM_LAUNCH_MOCK_TARGET:
     'Cannot launch: user target is mock-server (no bot assigned)',
   TELEGRAM_LAUNCH_NO_USERNAME: 'Cannot launch: bot has no username configured',
+  // Telegram login (public browser session exchange).
+  TELEGRAM_LOGIN_UNAVAILABLE: 'Telegram login is unavailable',
+  TELEGRAM_LOGIN_SESSION_NOT_FOUND: 'Telegram login session not found',
   // Buttons (presets payload, bot replies).
   BUTTONS_NOT_ARRAY: 'Buttons must be an array',
   BUTTONS_TOO_MANY: (max: number) => `Too many buttons: maximum ${max} allowed`,

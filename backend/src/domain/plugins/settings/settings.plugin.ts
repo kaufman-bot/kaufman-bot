@@ -10,6 +10,7 @@ import {
 import {
   BotPlugin,
   BotPluginContext,
+  BotPluginMenuEntry,
   BotPluginReply,
   BotPluginSourceKind,
 } from '../bot-plugin.interface.js';
@@ -81,6 +82,11 @@ const LANGUAGE_TITLES: Record<Language, string> = {
  * Registration order in the BOT_PLUGINS factory decides priority; this plugin
  * owns the `settings:` payload namespace and is the only one that accepts
  * button callbacks.
+ *
+ * The screen is a navigation screen (design D3/D4): every keyboard reply
+ * carries `navigation: true` so the dispatcher appends the main-menu button,
+ * and button presses (`settings:language:*`) edit the current screen in place
+ * (`editLast: true`), while the `/settings` command opens a new message.
  */
 @Injectable()
 export class SettingsPlugin implements BotPlugin {
@@ -88,6 +94,12 @@ export class SettingsPlugin implements BotPlugin {
 
   /** This plugin is the one that reacts to pressed inline buttons. */
   readonly handlesCallbacks = true;
+
+  readonly menu: BotPluginMenuEntry = {
+    title: { en: 'Settings', ru: 'Настройки' },
+    open: ({ user }) =>
+      this.handle({ user, content: TRIGGER, kind: 'TEXT' }),
+  };
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -109,6 +121,7 @@ export class SettingsPlugin implements BotPlugin {
     return {
       text: TEXTS[context.user.language].screen,
       buttons: this.languageButtons(context.user.language),
+      navigation: true,
     };
   }
 
@@ -133,6 +146,8 @@ export class SettingsPlugin implements BotPlugin {
       return {
         text: this.refusal(user.language, value.slice(CALLBACK_PREFIX.length)),
         buttons: this.languageButtons(user.language),
+        editLast: true,
+        navigation: true,
       };
     }
 
@@ -141,11 +156,16 @@ export class SettingsPlugin implements BotPlugin {
         where: { id: user.id },
         data: { language },
       });
+      // Keep the dispatch context in sync so the dispatcher appends the
+      // automatic main-menu button in the language that just became active.
+      user.language = language;
     }
 
     return {
       text: TEXTS[language].changed,
       buttons: this.languageButtons(language),
+      editLast: true,
+      navigation: true,
     };
   }
 

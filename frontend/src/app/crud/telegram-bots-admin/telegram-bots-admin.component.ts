@@ -1,6 +1,7 @@
 import {
   Component,
   OnInit,
+  TemplateRef,
   computed,
   inject,
   signal,
@@ -13,6 +14,7 @@ import { CrudGridComponent } from '../crud-grid.component';
 import {
   AdminUser,
   TelegramBot,
+  TelegramBotPluginType,
   TelegramBotsAdminService,
   TelegramBotsSource,
 } from '../telegram-bots-admin.service';
@@ -30,6 +32,7 @@ const BLOCKER_LABELS: Readonly<Record<string, string>> = {
   name: 'имя',
   botToken: 'токен',
   botUsername: 'username',
+  pluginType: 'тип плагина',
   settings: 'settings',
 };
 
@@ -50,6 +53,16 @@ const BLOCKER_LABELS: Readonly<Record<string, string>> = {
         <h1>Telegram-боты</h1>
       </header>
 
+      <ng-template #loginActiveCell let-bot>
+        <input
+          type="checkbox"
+          class="login-active-toggle"
+          [checked]="bot.isLoginActive"
+          [disabled]="loginSaving(bot)"
+          (change)="onToggleLoginActive(bot, $event)"
+        />
+      </ng-template>
+
       <section class="panel">
         <h2>Свои боты</h2>
 
@@ -59,7 +72,7 @@ const BLOCKER_LABELS: Readonly<Record<string, string>> = {
           [loading]="botsSource.loading()"
           [error]="botsSource.error()"
           [actionError]="tableError()"
-          [columns]="botColumns"
+          [columns]="botColumns()"
           emptyMessage="Нет ботов — создайте первого."
           [confirmMessage]="confirmBotDelete"
           (edit)="onEdit($event)"
@@ -360,6 +373,9 @@ export class TelegramBotsAdminComponent implements OnInit {
 
   private readonly botForm = viewChild<CrudFormComponent>('botForm');
 
+  private readonly loginActiveCell =
+    viewChild<TemplateRef<{ $implicit: TelegramBot }>>('loginActiveCell');
+
   /** Bot being edited, or null when the form creates a new bot. */
   readonly editingId = signal<string | null>(null);
   readonly submitting = signal(false);
@@ -377,16 +393,24 @@ export class TelegramBotsAdminComponent implements OnInit {
   /** Rows whose assignment succeeded — shows «Сохранено» instead of a hint. */
   readonly savedTargets = signal<Record<string, boolean>>({});
 
+  /** Bots whose login-active flag toggle request is in flight. */
+  readonly loginSavingIds = signal<Record<string, boolean>>({});
+
   readonly mockTarget = MOCK_TARGET;
 
   // ---- bots grid --------------------------------------------------------
 
-  readonly botColumns: CrudGridColumn<TelegramBot>[] = [
+  readonly botColumns = computed<CrudGridColumn<TelegramBot>[]>(() => [
     { header: 'Имя', value: (bot) => bot.name },
     { header: 'Токен', value: (bot) => bot.botToken, mono: true },
     { header: 'Username', value: (bot) => bot.botUsername ?? '—' },
+    { header: 'Тип плагина', value: (bot) => bot.pluginType },
     { header: 'Активен', toggle: true, checked: (bot) => bot.isActive },
-  ];
+    {
+      header: 'Активный бот для входа',
+      cell: this.loginActiveCell(),
+    },
+  ]);
 
   readonly confirmBotDelete = (bot: TelegramBot): string =>
     `Удалить бота «${bot.name}»?`;
@@ -451,6 +475,23 @@ export class TelegramBotsAdminComponent implements OnInit {
             : null,
       },
       {
+        key: 'pluginType',
+        label: 'Тип плагина',
+        type: 'select',
+        initial: 'CHAT',
+        options: [
+          { value: 'CHAT', label: 'CHAT — чат-бот' },
+          { value: 'AUTH', label: 'AUTH — авторизация (вход через Telegram)' },
+          { value: 'MIXED', label: 'MIXED — чат и авторизация' },
+        ],
+        requiredMessage: 'Выберите тип плагина.',
+      },
+      {
+        key: 'isLoginActive',
+        label: 'Активный бот для входа',
+        type: 'checkbox',
+      },
+      {
         key: 'settings',
         label: 'Settings (JSON)',
         type: 'text',
@@ -506,12 +547,15 @@ export class TelegramBotsAdminComponent implements OnInit {
   // ---- bot CRUD --------------------------------------------------------
 
   onSubmitForm(values: Record<string, CrudFormFieldValue>): void {
-    const { name, botToken, botUsername, settings } = values as unknown as {
-      name: string;
-      botToken: string;
-      botUsername?: string;
-      settings: string;
-    };
+    const { name, botToken, botUsername, pluginType, isLoginActive, settings } =
+      values as unknown as {
+        name: string;
+        botToken: string;
+        botUsername?: string;
+        pluginType: TelegramBotPluginType;
+        isLoginActive: boolean;
+        settings: string;
+      };
     const parsed = this.parseSettings(settings);
     if (parsed.invalid) {
       this.formError.set('Некорректный JSON — проверьте кавычки и скобки.');
@@ -525,6 +569,8 @@ export class TelegramBotsAdminComponent implements OnInit {
           name,
           isActive: this.currentlyActive(id),
           botUsername: botUsername || null,
+          pluginType,
+          isLoginActive,
           settings: parsed.value,
           ...(botToken ? { botToken } : {}),
         })
@@ -532,6 +578,8 @@ export class TelegramBotsAdminComponent implements OnInit {
           name,
           botToken,
           botUsername: botUsername || undefined,
+          pluginType,
+          isLoginActive,
           settings: parsed.value,
         });
     operation
@@ -552,6 +600,8 @@ export class TelegramBotsAdminComponent implements OnInit {
       name: bot.name,
       botToken: '',
       botUsername: bot.botUsername ?? '',
+      pluginType: bot.pluginType,
+      isLoginActive: bot.isLoginActive,
       settings: bot.settings ? JSON.stringify(bot.settings, null, 2) : '',
     });
   }
@@ -586,6 +636,39 @@ export class TelegramBotsAdminComponent implements OnInit {
         this.tableError.set(
           error instanceof Error ? error.message : String(error),
         );
+      });
+  }
+
+  /** Whether the login-active flag of the bot is being saved. */
+  loginSaving(bot: TelegramBot): boolean {
+    return !!this.loginSavingIds()[bot.id];
+  }
+
+  /**
+   * Toggles «Активный бот для входа» from the table. On success the source
+   * reloads the list, so the backend's auto-reset of the previous login bot
+   * becomes visible; on failure the checkbox is reverted and the mapped
+   * error (including the eligibility rejection) is shown under the table.
+   */
+  onToggleLoginActive(row: TelegramBot, event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const checked = input.checked;
+    this.tableError.set(null);
+    this.loginSavingIds.update((s) => ({ ...s, [row.id]: true }));
+    this.botsSource
+      .updateBot(row.id, { isLoginActive: checked })
+      .catch((error: unknown) => {
+        input.checked = row.isLoginActive;
+        this.tableError.set(
+          error instanceof Error ? error.message : String(error),
+        );
+      })
+      .finally(() => {
+        this.loginSavingIds.update((s) => {
+          const rest = { ...s };
+          delete rest[row.id];
+          return rest;
+        });
       });
   }
 

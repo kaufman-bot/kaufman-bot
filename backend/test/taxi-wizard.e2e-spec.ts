@@ -27,6 +27,9 @@ const NO_CAR_TEXT =
   'your draft is kept.';
 const CANCELLED_TEXT = 'The taxi wizard is cancelled, the draft is deleted.';
 
+/** Automatic «Back to main menu» button appended to navigation screens. */
+const MENU_BACK_EN = { title: 'Back to main menu', callbackData: 'menu:home' };
+
 /**
  * E2E over the taxi ORDER WIZARD (running backend), driven like a real
  * chat client:
@@ -250,7 +253,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
 
   /**
    * Finds a wizard button across the step's pages (design D4: long
-   * dictionaries render in 8-item portions): walks forward via the highest
+   * dictionaries render in 7-item portions): walks forward via the highest
    * `taxi:page:` nav button until the target becomes visible, mimicking a
    * real user paging through the step.
    */
@@ -263,6 +266,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     button: { title: string; callbackData: string };
   }> => {
     let reply = startReply;
+    const visited = new Set<string>();
     for (let hop = 0; hop < 10; hop += 1) {
       // Re-anchor on the live row: page presses EDIT the shared wizard row
       // in place, so the caller's snapshot may lag the screen the row
@@ -275,6 +279,15 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
         [...history]
           .reverse()
           .find((message) => message.senderRole === 'BOT') ?? reply;
+      // A page ping-pong (page 1 -> 2 -> 1) means the target is not in the
+      // list at all: fail as unreachable instead of burning all 10 hops.
+      const signature = screenSignature(reply);
+      if (visited.has(signature)) {
+        throw new Error(
+          `wizard button ${target} unreachable: paged back to an already visited screen`,
+        );
+      }
+      visited.add(signature);
       const button = reply.buttons?.find((b) => matchesPayload(b, target));
       if (button) {
         return { reply, button };
@@ -292,7 +305,9 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
         press(rider, `taxi:page:${Math.max(...navPages)}`),
       );
     }
-    throw new Error(`wizard button ${target} not found within 10 page hops`);
+    throw new Error(
+      `wizard button ${target} unreachable: not found within 10 page hops`,
+    );
   };
 
   /** Presses a wizard button through whatever page currently holds it. */
@@ -441,6 +456,10 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     );
     expect(reply.content).toContain(`Step ${total}/${total}`);
     expect(buttonOf(reply, 'taxi:confirm')).toBeDefined();
+    // Navigation screens carry the automatic main-menu button as the last
+    // button, inside the 12-button cap.
+    expect(reply.buttons?.at(-1)).toEqual(MENU_BACK_EN);
+    expect(reply.buttons?.length ?? 0).toBeLessThanOrEqual(12);
     return reply;
   };
 
@@ -526,6 +545,38 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       reply = await wizardStep(riderA, null, () => sendText(riderA, '/taxi'));
       expect(reply.content).toContain(`Step 1/${total}`);
 
+      // List steps are paginated at 7 items per page: the 7 city buttons +
+      // «Далее» + «Отмена» + the automatic menu button stay within 12.
+      const activeCities = unwrap(
+        await adminA.sdk.taxiCatalogControllerListCitiesV1({}),
+        'GET /taxi/cities',
+      ).cities.filter((city) => city.isActive);
+      expect(activeCities.length).toBeGreaterThan(7);
+      const pageOneFrom = (reply.buttons ?? []).filter((button) =>
+        button.callbackData.startsWith('taxi:from:'),
+      );
+      expect(pageOneFrom).toHaveLength(7);
+      expect(buttonOf(reply, 'taxi:page:2')).toBeDefined();
+      expect(reply.buttons?.at(-1)).toEqual(MENU_BACK_EN);
+      expect(reply.buttons?.length ?? 0).toBeLessThanOrEqual(12);
+
+      // Paging edits the same wizard row and keeps at most 7 items per page.
+      const pageTwo = await wizardStep(riderA, reply, () =>
+        press(riderA, 'taxi:page:2'),
+      );
+      expect(pageTwo.id).toBe(reply.id);
+      const pageTwoFrom = (pageTwo.buttons ?? []).filter((button) =>
+        button.callbackData.startsWith('taxi:from:'),
+      );
+      expect(pageTwoFrom).toHaveLength(Math.min(7, activeCities.length - 7));
+      expect(buttonOf(pageTwo, 'taxi:page:1')).toBeDefined();
+      expect(pageTwo.buttons?.at(-1)).toEqual(MENU_BACK_EN);
+      reply = await wizardStep(riderA, pageTwo, () =>
+        press(riderA, 'taxi:page:1'),
+      );
+      expect(reply.id).toBe(pageTwo.id);
+      expect(reply.content).toContain(`Step 1/${total}`);
+
       const stepOne = await waitForSseEvent(
         events,
         fromIndex,
@@ -550,8 +601,9 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       );
       expect(stepTwo).not.toBeNull();
       // The streamed step carries destination buttons and stays within the
-      // platform cap (design D4).
+      // platform cap (design D4); the menu button is always last.
       expect(stepTwo!.event.buttons?.length ?? 0).toBeLessThanOrEqual(12);
+      expect(stepTwo!.event.buttons?.at(-1)).toEqual(MENU_BACK_EN);
       expect(
         (stepTwo!.event.buttons ?? []).some((button) =>
           matchesPayload(button, 'taxi:to'),
@@ -750,8 +802,11 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
     expect(services.content).toContain(
       `Step ${screenOfServices(seq)}/${total}`,
     );
-    // Page 1 of a step ≥ 2 renders «Назад» as the step rollback (D13).
+    // Page 1 of a step ≥ 2 renders «Назад» as the step rollback (D13), and
+    // every step screen closes with the automatic main-menu button.
     expect(buttonOf(services, 'taxi:back')).toBeDefined();
+    expect(services.buttons?.at(-1)).toEqual(MENU_BACK_EN);
+    expect(services.buttons?.length ?? 0).toBeLessThanOrEqual(12);
     const wizardRowId = services.id;
 
     /** Wizard screens (/Step \d+\/\d+/) currently in the rider's history. */
@@ -871,6 +926,7 @@ describe('Taxi wizard over the chat API (e2e, running backend)', () => {
       press(riderA, 'taxi:done'),
     );
     expect(reply.content).toBe(NO_PRICE_TEXT);
+    expect(reply.buttons ?? null).toBeNull();
 
     // The draft is kept: /taxi resumes at the confirmation step and the
     // refusal repeats; the literal «Подтвердить» press refuses too.

@@ -15,7 +15,7 @@ export interface CrudFormField {
   key: string;
   /** Visible label (also the checkbox text unless `checkboxText` overrides). */
   label: string;
-  type: 'text' | 'number' | 'checkbox' | 'multiselect';
+  type: 'text' | 'number' | 'checkbox' | 'multiselect' | 'select';
   /** Empty-value message; its presence marks the field as required. */
   requiredMessage?: string;
   /** Required on create only (e.g. the bot token). */
@@ -38,7 +38,7 @@ export interface CrudFormField {
   placeholder?: string;
   /** Checkbox text override (defaults to `label`). */
   checkboxText?: string;
-  /** Options of a `multiselect` field. */
+  /** Options of a `multiselect`/`select` field. */
   options?: CrudFormOption[];
   /** Static help line under the control. */
   hint?: string;
@@ -46,7 +46,7 @@ export interface CrudFormField {
   initial?: CrudFormFieldValue;
 }
 
-/** One option of a `multiselect` field. */
+/** One option of a `multiselect`/`select` field. */
 export interface CrudFormOption {
   value: string;
   label: string;
@@ -96,6 +96,39 @@ export type CrudFormFieldValue = string | number | boolean | string[];
             </div>
             @if (field.hint) {
               <p class="hint">{{ field.hint }}</p>
+            }
+          </div>
+        } @else if (field.type === 'select') {
+          <div class="field">
+            <label class="control">
+              <span class="label">
+                @if (isRequired(field)) {
+                  <span class="req">*</span>
+                }
+                {{ field.label }}
+              </span>
+              <select
+                [name]="field.key"
+                [attr.data-key]="field.key"
+                (change)="onInput(field, $event)"
+                (blur)="markTouched(field.key)"
+                [class.invalid]="showError(field) && errorFor(field) !== null"
+              >
+                @for (option of field.options ?? []; track option.value) {
+                  <option
+                    [value]="option.value"
+                    [selected]="textValue(field.key) === option.value"
+                  >
+                    {{ option.label }}
+                  </option>
+                }
+              </select>
+            </label>
+            @if (field.hint) {
+              <p class="hint">{{ field.hint }}</p>
+            }
+            @if (showError(field) && errorFor(field); as message) {
+              <p class="field-error">{{ message }}</p>
             }
           </div>
         } @else {
@@ -203,6 +236,7 @@ export type CrudFormFieldValue = string | number | boolean | string[];
       }
 
       input[type='text'],
+      select,
       textarea {
         display: block;
         width: 100%;
@@ -216,6 +250,7 @@ export type CrudFormFieldValue = string | number | boolean | string[];
       }
 
       input.invalid,
+      select.invalid,
       textarea.invalid {
         border-color: var(--form-danger, #dc2626);
       }

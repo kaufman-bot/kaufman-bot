@@ -1,5 +1,6 @@
 import type { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
 import type { User } from '../../generated/prisma/client.js';
+import type { Language } from '../../generated/prisma/enums.js';
 
 /**
  * Provider token collecting every registered bot plugin. Plugins are bound
@@ -43,7 +44,31 @@ export type BotPluginReply =
        * message to edit; string replies never edit.
        */
       editLast?: boolean;
+      /**
+       * Marks the reply as a navigation screen of the plugin (design D3): the
+       * dispatcher automatically appends the localized «Back to main menu»
+       * button. Any `editLast` reply is a navigation screen too; terminal
+       * replies (receipts, cancellations, errors) stay strings without it.
+       */
+      navigation?: boolean;
     };
+
+/** Data a plugin receives when its menu item is pressed. */
+export interface BotPluginMenuContext {
+  /** The authenticated user who pressed the menu button. */
+  user: User;
+}
+
+/**
+ * Declaration of a plugin's item in the bot's main menu (design D2): the
+ * localized button title and the way to open the plugin's start screen.
+ */
+export interface BotPluginMenuEntry {
+  /** Button title in the main menu for every supported language. */
+  title: Record<Language, string>;
+  /** Computes the plugin's start screen opened from the main menu. */
+  open(context: BotPluginMenuContext): Promise<BotPluginReply> | BotPluginReply;
+}
 
 /**
  * Contract every bot plugin implements. A plugin reacts to user messages:
@@ -53,6 +78,11 @@ export type BotPluginReply =
 export interface BotPlugin {
   /** Human-readable plugin name used in logs. */
   readonly name: string;
+  /**
+   * Main-menu item of the plugin (optional, design D2). Plugins without it
+   * keep working as before and are absent from the main menu.
+   */
+  readonly menu?: BotPluginMenuEntry;
   /**
    * Whether the plugin also reacts to pressed inline buttons. Absent means
    * false: button messages are never dispatched to such a plugin, which keeps

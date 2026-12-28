@@ -6,3 +6,6 @@ export const MIN_PASSWORD_LENGTH = 8;
 
 /** Name of the key issued automatically on registration. */
 export const DEFAULT_KEY_NAME = 'Default key';
+
+/** Name of the key issued on a successful Telegram login. */
+export const TELEGRAM_LOGIN_KEY_NAME = 'Telegram login';

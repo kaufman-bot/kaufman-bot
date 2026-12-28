@@ -1,7 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { User } from '../../generated/prisma/client.js';
-import { Prisma } from '../../generated/prisma/client.js';
 import {
   BotPluginTaskStatus,
   MessageSenderRole,
@@ -340,7 +339,13 @@ describe('BotPluginsService', () => {
       });
       expect(prismaMock.messageUpdate).toHaveBeenCalledWith({
         where: { id: 'msg-prev' },
-        data: { content: 'Step 2', buttons: stepButtons },
+        data: {
+          content: 'Step 2',
+          buttons: [
+            ...stepButtons,
+            { title: 'Back to main menu', callbackData: 'menu:home' },
+          ],
+        },
       });
       expect(prismaMock.messageCreate).not.toHaveBeenCalled();
       expect(chatEventsMock.publish).toHaveBeenCalledWith(
@@ -370,7 +375,7 @@ describe('BotPluginsService', () => {
       expect(event.edited).toBeUndefined();
     });
 
-    it('clears the previous keyboard when the edited reply has no buttons', async () => {
+    it('gives an edited reply without plugin buttons the automatic menu button', async () => {
       prismaMock.messageFindFirst.mockResolvedValue({
         id: 'msg-prev',
         createdAt: new Date('2024-01-01T00:00:00Z'),
@@ -395,9 +400,412 @@ describe('BotPluginsService', () => {
 
       expect(prismaMock.messageUpdate).toHaveBeenCalledWith({
         where: { id: 'msg-prev' },
-        // The nullable Json column is cleared via the DbNull sentinel.
-        data: { content: 'cancelled', buttons: Prisma.DbNull },
+        // Any editLast reply is a navigation screen: the automatic back button
+        // becomes its only button.
+        data: {
+          content: 'cancelled',
+          buttons: [{ title: 'Back to main menu', callbackData: 'menu:home' }],
+        },
       });
+    });
+  });
+
+  describe('main menu', () => {
+    const ruUser = {
+      id: 'user-1',
+      timezone: null,
+      language: 'ru',
+    } as unknown as User;
+    const enUser = {
+      id: 'user-1',
+      timezone: null,
+      language: 'en',
+    } as unknown as User;
+
+    const makeMenuPlugin = (
+      name: string,
+      title: { en: string; ru: string },
+      openReply:
+        | BotPluginReply
+        | (() => BotPluginReply | Promise<BotPluginReply>),
+    ) => {
+      const open = vi.fn(
+        typeof openReply === 'function' ? openReply : () => openReply,
+      );
+      return {
+        name,
+        menu: { title, open },
+        canHandle: vi.fn().mockReturnValue(false),
+        handle: vi.fn(),
+      };
+    };
+
+    it('answers /start with a new localized menu of declared plugins in registration order', async () => {
+      const ping = makeMenuPlugin(
+        'ping-pong',
+        { en: 'Ping-Pong', ru: 'Пинг-понг' },
+        'pong',
+      );
+      const hidden = makePlugin('hidden', true, 'never');
+      const time = makeMenuPlugin(
+        'time',
+        { en: 'Time', ru: 'Время' },
+        'now',
+      );
+      const service = createService(
+        ping as unknown as BotPlugin,
+        hidden as BotPlugin,
+        time as unknown as BotPlugin,
+      );
+
+      await service.dispatchAndReply('conv-1', ruUser, '/start', 'msg-in');
+
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: {
+          conversationId: 'conv-1',
+          senderRole: MessageSenderRole.BOT,
+          content: expect.stringContaining('KaufmanBot'),
+          buttons: [
+            { title: 'Пинг-понг', callbackData: 'menu:open:ping-pong' },
+            { title: 'Время', callbackData: 'menu:open:time' },
+          ],
+          channel: 'WEB',
+          botName: null,
+          operatorEmail: null,
+        },
+      });
+      expect(prismaMock.messageFindFirst).not.toHaveBeenCalled();
+      expect(hidden.canHandle).not.toHaveBeenCalled();
+      expect(hidden.handle).not.toHaveBeenCalled();
+    });
+
+    it('recognizes /start case-insensitively with surrounding spaces', async () => {
+      const ping = makeMenuPlugin(
+        'ping-pong',
+        { en: 'Ping-Pong', ru: 'Пинг-понг' },
+        'pong',
+      );
+      const service = createService(ping as unknown as BotPlugin);
+
+      await service.dispatchAndReply('conv-1', enUser, '  /START  ', 'msg-in');
+
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          content: expect.stringContaining('KaufmanBot'),
+          buttons: [
+            { title: 'Ping-Pong', callbackData: 'menu:open:ping-pong' },
+          ],
+        }),
+      });
+    });
+
+    it('intercepts /start before plugin matching', async () => {
+      const grabby = makePlugin('grabby', true, 'not the menu');
+      const service = createService(grabby as BotPlugin);
+
+      await service.dispatchAndReply('conv-1', enUser, '/start', 'msg-in');
+
+      expect(grabby.canHandle).not.toHaveBeenCalled();
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          content: expect.stringContaining('KaufmanBot'),
+        }),
+      });
+    });
+
+    it('replaces the current plugin screen with the main menu on menu:home', async () => {
+      const ping = makeMenuPlugin(
+        'ping-pong',
+        { en: 'Ping-Pong', ru: 'Пинг-понг' },
+        'pong',
+      );
+      prismaMock.messageFindFirst.mockResolvedValue({ id: 'msg-prev' });
+      prismaMock.messageUpdate.mockResolvedValue({
+        id: 'msg-prev',
+        conversationId: 'conv-1',
+        senderRole: MessageSenderRole.BOT,
+        content: 'menu',
+        createdAt: new Date('2024-01-01T00:00:00Z'),
+        channel: 'WEB',
+        botName: null,
+        operatorEmail: null,
+      });
+      const service = createService(ping as unknown as BotPlugin);
+
+      await service.dispatchAndReply(
+        'conv-1',
+        ruUser,
+        'menu:home',
+        'msg-in',
+        'BUTTON',
+      );
+
+      expect(prismaMock.messageCreate).not.toHaveBeenCalled();
+      expect(prismaMock.messageUpdate).toHaveBeenCalledWith({
+        where: { id: 'msg-prev' },
+        data: {
+          content: expect.stringContaining('KaufmanBot'),
+          buttons: [
+            { title: 'Пинг-понг', callbackData: 'menu:open:ping-pong' },
+          ],
+        },
+      });
+      expect(chatEventsMock.publish).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'msg-prev', edited: true }),
+      );
+    });
+
+    it('opens a single-reply plugin from the menu with editLast and the back button', async () => {
+      const ping = makeMenuPlugin(
+        'ping-pong',
+        { en: 'Ping-Pong', ru: 'Пинг-понг' },
+        'pong',
+      );
+      prismaMock.messageFindFirst.mockResolvedValue({ id: 'msg-prev' });
+      prismaMock.messageUpdate.mockResolvedValue({
+        id: 'msg-prev',
+        conversationId: 'conv-1',
+        senderRole: MessageSenderRole.BOT,
+        content: 'pong',
+        createdAt: new Date('2024-01-01T00:00:00Z'),
+        channel: 'WEB',
+        botName: null,
+        operatorEmail: null,
+      });
+      const service = createService(ping as unknown as BotPlugin);
+
+      await service.dispatchAndReply(
+        'conv-1',
+        ruUser,
+        'menu:open:ping-pong',
+        'msg-in',
+        'BUTTON',
+      );
+
+      expect(ping.menu.open).toHaveBeenCalledWith({ user: ruUser });
+      expect(prismaMock.messageCreate).not.toHaveBeenCalled();
+      expect(prismaMock.messageUpdate).toHaveBeenCalledWith({
+        where: { id: 'msg-prev' },
+        data: {
+          content: 'pong',
+          buttons: [
+            { title: 'Перейти в главное меню', callbackData: 'menu:home' },
+          ],
+        },
+      });
+      expect(chatEventsMock.publish).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'msg-prev', edited: true }),
+      );
+    });
+
+    it('opens a plugin screen with its buttons and appends the menu button last', async () => {
+      const settingsButtons = [
+        { title: 'English', callbackData: 'settings:language:en' },
+        { title: 'Русский', callbackData: 'settings:language:ru' },
+      ];
+      const settings = makeMenuPlugin(
+        'settings',
+        { en: 'Settings', ru: 'Настройки' },
+        { text: 'Настройки', buttons: settingsButtons },
+      );
+      prismaMock.messageFindFirst.mockResolvedValue({ id: 'msg-prev' });
+      prismaMock.messageUpdate.mockResolvedValue({
+        id: 'msg-prev',
+        conversationId: 'conv-1',
+        senderRole: MessageSenderRole.BOT,
+        content: 'Настройки',
+        createdAt: new Date('2024-01-01T00:00:00Z'),
+        channel: 'WEB',
+        botName: null,
+        operatorEmail: null,
+      });
+      const service = createService(settings as unknown as BotPlugin);
+
+      await service.dispatchAndReply(
+        'conv-1',
+        ruUser,
+        'menu:open:settings',
+        'msg-in',
+        'BUTTON',
+      );
+
+      expect(settings.menu.open).toHaveBeenCalledWith({ user: ruUser });
+      expect(prismaMock.messageUpdate).toHaveBeenCalledWith({
+        where: { id: 'msg-prev' },
+        data: {
+          content: 'Настройки',
+          buttons: [
+            ...settingsButtons,
+            { title: 'Перейти в главное меню', callbackData: 'menu:home' },
+          ],
+        },
+      });
+    });
+
+    it('shows the main menu in place when the pressed plugin is unknown', async () => {
+      const ping = makeMenuPlugin(
+        'ping-pong',
+        { en: 'Ping-Pong', ru: 'Пинг-понг' },
+        'pong',
+      );
+      const warn = vi
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => {});
+      prismaMock.messageFindFirst.mockResolvedValue({ id: 'msg-prev' });
+      prismaMock.messageUpdate.mockResolvedValue({
+        id: 'msg-prev',
+        conversationId: 'conv-1',
+        senderRole: MessageSenderRole.BOT,
+        content: 'menu',
+        createdAt: new Date('2024-01-01T00:00:00Z'),
+        channel: 'WEB',
+        botName: null,
+        operatorEmail: null,
+      });
+      const service = createService(ping as unknown as BotPlugin);
+
+      await service.dispatchAndReply(
+        'conv-1',
+        enUser,
+        'menu:open:ghost',
+        'msg-in',
+        'BUTTON',
+      );
+
+      expect(prismaMock.messageCreate).not.toHaveBeenCalled();
+      expect(prismaMock.messageUpdate).toHaveBeenCalledWith({
+        where: { id: 'msg-prev' },
+        data: {
+          content: expect.stringContaining('KaufmanBot'),
+          buttons: [
+            { title: 'Ping-Pong', callbackData: 'menu:open:ping-pong' },
+          ],
+        },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('ghost'));
+      warn.mockRestore();
+    });
+
+    it('closes the task without a reply when opening a plugin from the menu fails', async () => {
+      const broken = makeMenuPlugin(
+        'broken',
+        { en: 'Broken', ru: 'Сломан' },
+        () => {
+          throw new Error('boom');
+        },
+      );
+      const loggerError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => {});
+      const service = createService(broken as unknown as BotPlugin);
+
+      await service.dispatchAndReply(
+        'conv-1',
+        enUser,
+        'menu:open:broken',
+        'msg-in',
+        'BUTTON',
+      );
+
+      expect(prismaMock.messageCreate).not.toHaveBeenCalled();
+      expect(prismaMock.messageUpdate).not.toHaveBeenCalled();
+      expect(loggerError).toHaveBeenCalledWith(
+        expect.stringContaining('failed to open'),
+      );
+      loggerError.mockRestore();
+    });
+
+    it('adds the back button to a navigation reply and keeps it a new message', async () => {
+      const settingsButtons = [
+        { title: 'English', callbackData: 'settings:language:en' },
+        { title: 'Русский', callbackData: 'settings:language:ru' },
+      ];
+      const plugin = makePlugin('settings', true, {
+        text: 'Настройки',
+        buttons: settingsButtons,
+        navigation: true,
+      });
+      const service = createService(plugin as BotPlugin);
+
+      await service.dispatchAndReply('conv-1', ruUser, '/settings', 'msg-in');
+
+      expect(prismaMock.messageFindFirst).not.toHaveBeenCalled();
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: {
+          conversationId: 'conv-1',
+          senderRole: MessageSenderRole.BOT,
+          content: 'Настройки',
+          buttons: [
+            ...settingsButtons,
+            { title: 'Перейти в главное меню', callbackData: 'menu:home' },
+          ],
+          channel: 'WEB',
+          botName: null,
+          operatorEmail: null,
+        },
+      });
+    });
+
+    it('does not add the back button to terminal string replies', async () => {
+      const taxi = makePlugin('taxi', true, 'Order #1 submitted!');
+      const service = createService(taxi as BotPlugin);
+
+      await service.dispatchAndReply('conv-1', ruUser, 'receipt', 'msg-in');
+
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: {
+          conversationId: 'conv-1',
+          senderRole: MessageSenderRole.BOT,
+          content: 'Order #1 submitted!',
+          channel: 'WEB',
+          botName: null,
+          operatorEmail: null,
+        },
+      });
+    });
+
+    it('accepts 11 plugin buttons plus the back button and rejects 12 plus the back button', async () => {
+      const buttons = (count: number) =>
+        Array.from({ length: count }, (_, index) => ({
+          title: `Option ${index + 1}`,
+          callbackData: `opt:${index + 1}`,
+        }));
+      const okPlugin = makePlugin('ok', true, {
+        text: 'Page',
+        buttons: buttons(11),
+        navigation: true,
+      });
+      const okService = createService(okPlugin as BotPlugin);
+
+      await okService.dispatchAndReply('conv-1', enUser, '/step', 'msg-in');
+
+      expect(prismaMock.messageCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          buttons: [
+            ...buttons(11),
+            { title: 'Back to main menu', callbackData: 'menu:home' },
+          ],
+        }),
+      });
+
+      prismaMock.messageCreate.mockClear();
+      const loggerError = vi
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => {});
+      const tooManyPlugin = makePlugin('too-many', true, {
+        text: 'Page',
+        buttons: buttons(12),
+        navigation: true,
+      });
+      const badService = createService(tooManyPlugin as BotPlugin);
+
+      await badService.dispatchAndReply('conv-1', enUser, '/step', 'msg-in');
+
+      expect(prismaMock.messageCreate).not.toHaveBeenCalled();
+      expect(loggerError).toHaveBeenCalledWith(
+        expect.stringContaining('invalid reply'),
+      );
+      loggerError.mockRestore();
     });
   });
 
