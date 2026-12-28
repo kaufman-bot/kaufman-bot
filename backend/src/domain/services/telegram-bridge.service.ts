@@ -422,7 +422,7 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
    * `TelegramSender`.
    */
   protected createSender(token: string): TelegramSender {
-    const bot = createTelegramBot(token);
+    const bot = createTelegramBot(token, 'message sender');
     return {
       async sendMessage(
         chatId: string,

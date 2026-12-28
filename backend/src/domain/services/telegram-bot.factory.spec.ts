@@ -1,6 +1,7 @@
+import { Logger } from '@nestjs/common';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import { SocksProxyAgent } from 'socks-proxy-agent';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createTelegramBot,
   TELEGRAM_PROXY_URL_ENV,
@@ -33,7 +34,17 @@ describe('createTelegramBot', () => {
   });
 
   it('creates a direct bot when TELEGRAM_PROXY_URL is unset', () => {
-    expect(getProxyAgent()).toBeUndefined();
+    const logSpy = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      expect(getProxyAgent()).toBeUndefined();
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Telegram proxy disabled'),
+      );
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('creates a direct bot when TELEGRAM_PROXY_URL is blank', () => {
@@ -43,7 +54,21 @@ describe('createTelegramBot', () => {
 
   it('uses HttpsProxyAgent for an http(s) proxy URL', () => {
     process.env[TELEGRAM_PROXY_URL_ENV] = 'http://user:pass@proxy.example:8080';
-    expect(getProxyAgent()).toBeInstanceOf(HttpsProxyAgent);
+    const logSpy = vi
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    try {
+      expect(getProxyAgent()).toBeInstanceOf(HttpsProxyAgent);
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'Telegram proxy enabled for bot: http://proxy.example:8080 (with auth) (HTTP CONNECT)',
+        ),
+      );
+      const logged = logSpy.mock.calls.flat().join('\n');
+      expect(logged).not.toContain('user:pass');
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it('uses SocksProxyAgent for a socks5 proxy URL', () => {

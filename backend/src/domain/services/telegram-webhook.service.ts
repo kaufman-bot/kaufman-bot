@@ -109,6 +109,6 @@ export class TelegramWebhookService
    * mocking the grammy module itself.
    */
   protected createBot(token: string): Bot {
-    return createTelegramBot(token);
+    return createTelegramBot(token, 'webhook sync');
   }
 }
