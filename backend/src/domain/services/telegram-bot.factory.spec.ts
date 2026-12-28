@@ -61,11 +61,13 @@ describe('createTelegramBot', () => {
       expect(getProxyAgent()).toBeInstanceOf(HttpsProxyAgent);
       expect(logSpy).toHaveBeenCalledWith(
         expect.stringContaining(
-          'Telegram proxy enabled for bot: http://proxy.example:8080 (with auth) (HTTP CONNECT)',
+          'Telegram proxy enabled for bot: HTTP CONNECT proxy (with auth)',
         ),
       );
       const logged = logSpy.mock.calls.flat().join('\n');
       expect(logged).not.toContain('user:pass');
+      expect(logged).not.toContain('proxy.example');
+      expect(logged).not.toContain('8080');
     } finally {
       logSpy.mockRestore();
     }

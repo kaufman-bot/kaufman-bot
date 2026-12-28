@@ -19,8 +19,8 @@ const SOCKS_PROXY_PROTOCOLS = new Set([
 
 /**
  * Builds a node-fetch compatible agent for the configured proxy URL. The URL
- * may embed credentials (`http://user:pass@host:port`), so it is never echoed
- * in error messages.
+ * may embed credentials (`http://user:pass@host:port`), so neither the URL nor
+ * its host/port is echoed in logs or error messages.
  */
 function createProxyAgent(proxyUrl: string): {
   agent: HttpsProxyAgent<string> | SocksProxyAgent;
@@ -34,19 +34,17 @@ function createProxyAgent(proxyUrl: string): {
       `${TELEGRAM_PROXY_URL_ENV} must be a valid proxy URL (e.g. http://host:port or socks5://host:port)`,
     );
   }
-  const port = parsed.port ? `:${parsed.port}` : '';
   const auth = parsed.username || parsed.password ? ' (with auth)' : '';
-  const endpoint = `${parsed.protocol}//${parsed.hostname}${port}${auth}`;
   if (HTTP_PROXY_PROTOCOLS.has(parsed.protocol)) {
     return {
       agent: new HttpsProxyAgent(proxyUrl),
-      description: `${endpoint} (HTTP CONNECT)`,
+      description: `HTTP CONNECT proxy${auth}`,
     };
   }
   if (SOCKS_PROXY_PROTOCOLS.has(parsed.protocol)) {
     return {
       agent: new SocksProxyAgent(proxyUrl),
-      description: `${endpoint} (SOCKS)`,
+      description: `SOCKS proxy${auth}`,
     };
   }
   throw new Error(
