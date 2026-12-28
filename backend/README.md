@@ -286,7 +286,7 @@ identity colors) is described in [`../frontend/README.md`](../frontend/README.md
 
 ## Telegram Bots
 
-Real Telegram Bot API integration via [grammY](https://grammy.dev). Each bot is owned by an ADMIN, stores its token (masked in responses), and optionally registers a webhook for receiving updates.
+Real Telegram Bot API integration via [grammY](https://grammy.dev). Each bot is owned by an ADMIN, stores its token (masked in responses), and receives updates either by webhook (default) or by long polling, depending on `TELEGRAM_RECEIVE_MODE`.
 
 ### Endpoints (requires ADMIN role)
 
@@ -303,8 +303,10 @@ Real Telegram Bot API integration via [grammY](https://grammy.dev). Each bot is 
 - **Settings**: arbitrary JSON object (`settings: { ... }`) stored/returned as-is; `null` clears it.
 - **isActive toggle**: handled through the regular `PATCH` endpoint.
 - **Plugin types and login-active bot**: `pluginType` is `CHAT` (default) or `AUTH` (Telegram login bot). Only an active `AUTH` bot with a non-empty `botUsername` can set `isLoginActive: true` (`400` otherwise, nothing changes). Enabling is transactional: every other bot is reset to `isLoginActive: false`. Disabling the bot, switching its type to `CHAT` or clearing `botUsername` auto-resets `isLoginActive` to `false`.
-- **Webhook lifecycle** (`TelegramWebhookService`): on app start, best-effort `setWebhook` for all active bots; on create/update/enable → set, on disable → delete, on delete → unregister. Errors are logged, never thrown. When `TELEGRAM_WEBHOOK_BASE_URL` is empty, registration is skipped with a warning.
-- **Environment**: `TELEGRAM_WEBHOOK_BASE_URL` (public HTTPS origin; e.g. `https://your-domain.com` → webhook URL becomes `https://your-domain.com/api/telegram/webhook/<botId>`).
+- **Receive mode** (`TELEGRAM_RECEIVE_MODE`): `webhook` (default) or `polling`. Webhooks remain fully supported; polling pulls updates through `getUpdates` using the same `TELEGRAM_PROXY_URL` proxy as outgoing Bot API calls, so it works when inbound Telegram connections are blocked.
+- **Webhook lifecycle** (`TelegramWebhookService`): on app start, best-effort `setWebhook` for all active bots; on create/update/enable → set, on disable → delete, on delete → unregister. Errors are logged, never thrown. When `TELEGRAM_WEBHOOK_BASE_URL` is empty, registration is skipped with a warning. In `polling` mode webhook registration is skipped and lifecycle calls are delegated to `TelegramPollingService`.
+- **Polling lifecycle** (`TelegramPollingService`): in `polling` mode, active bots call `deleteWebhook` (preserving pending updates) and then run the `getUpdates` loop; on disable/delete the loop stops and the webhook is removed. Errors are logged and retried, never thrown.
+- **Environment**: `TELEGRAM_RECEIVE_MODE` (`webhook` | `polling`), `TELEGRAM_WEBHOOK_BASE_URL` (public HTTPS origin for webhook mode; e.g. `https://your-domain.com` → `https://your-domain.com/api/telegram/webhook/<botId>`), `TELEGRAM_PROXY_URL` (optional proxy for all Bot API requests, including polling).
 
 ### Target assignment & deep-link binding
 

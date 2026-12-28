@@ -51,6 +51,7 @@ import { TaxiPricingService } from './domain/services/taxi-pricing.service.js';
 import { TelegramBindingService } from './domain/services/telegram-binding.service.js';
 import { TelegramBridgeService } from './domain/services/telegram-bridge.service.js';
 import { TelegramLoginService } from './domain/services/telegram-login.service.js';
+import { TelegramPollingService } from './domain/services/telegram-polling.service.js';
 import { TelegramSenderRegistry } from './domain/services/telegram-sender-registry.service.js';
 import { TelegramWebhookService } from './domain/services/telegram-webhook.service.js';
 import { HttpExceptionFilter } from './errors/http-exception.filter.js';
@@ -127,6 +128,7 @@ const isProd = process.env.NODE_ENV === 'production';
     TelegramLoginService,
     TelegramSenderRegistry,
     DevTunnelService,
+    TelegramPollingService,
     TelegramWebhookService,
     {
       provide: BOT_WEBHOOK_SYNC_PORT,
