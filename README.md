@@ -386,15 +386,20 @@ MINIO_SECRET_KEY=minioadmin123
 MINIO_USE_SSL=false
 
 # Telegram integration (real Bot API via grammy)
-# Публичный HTTPS-origin, куда Telegram доставляет вебхуки:
+# Режим получения обновлений: webhook (по умолчанию) или polling.
+# polling тянет обновления через getUpdates и использует TELEGRAM_PROXY_URL,
+# поэтому работает, даже когда входящие соединения от Telegram заблокированы.
+TELEGRAM_RECEIVE_MODE=webhook
+
+# Публичный HTTPS-origin, куда Telegram доставляет вебхуки (режим webhook):
 # ${TELEGRAM_WEBHOOK_BASE_URL}/api/telegram/webhook/<botId>.
 # В dev оставлять пустым: backend сам поднимает tuna-туннель и сам печатает
 # его адрес в логи. Непустое значение перебивает dev-туннель и протухает при
 # каждом рестарте (tuna выдаёт новый хост).
 TELEGRAM_WEBHOOK_BASE_URL=
 
-# URL прокси для всех запросов к Telegram Bot API (вебхуки и исходящие
-# сообщения): http(s):// или socks4/socks5://, креды можно в URL
+# URL прокси для всех запросов к Telegram Bot API (вебхуки, long polling и
+# исходящие сообщения): http(s):// или socks4/socks5://, креды можно в URL
 # (http://user:pass@host:port). Пусто — прямое подключение.
 TELEGRAM_PROXY_URL=
 
@@ -464,10 +469,14 @@ npm run stop:dev
   это мёртвый сайт, и консольный вывод исключает его по снимку туннелей, снятому
   до `pm2 start`.
 
-**Реальный Telegram в dev.** `TELEGRAM_WEBHOOK_BASE_URL` оставлять **пустым**:
-backend сам поднимает tuna-туннель, сам логирует его адрес и best-effort
-регистрирует `setWebhook` для всех активных ботов (токен берётся из реестра, секрет
-вебхука генерируется на этапе создания бота). Ручная запись адреса в
+**Реальный Telegram в dev.** По умолчанию используется `TELEGRAM_RECEIVE_MODE=webhook`:
+`TELEGRAM_WEBHOOK_BASE_URL` оставлять **пустым** — backend сам поднимает
+туннель tuna, логирует его адрес и best-effort регистрирует `setWebhook` для всех
+активных ботов (токен берётся из реестра, секрет вебхука генерируется на этапе
+создания бота). Если входящие соединения от Telegram недоступны, задайте
+`TELEGRAM_RECEIVE_MODE=polling` — backend будет забирать обновления через
+`getUpdates` (и `TELEGRAM_PROXY_URL`, если он указан), а вебхук-эндпоинт останется
+рабочим для режима `webhook`. Ручная запись адреса в
 `TELEGRAM_WEBHOOK_BASE_URL` — это fallback для случая, когда автоматический
 туннель недоступен; такой base перебивает dev-туннель и требует обновления после
 каждого рестарта (протухший хост регистрирует вебхук в никуда — молчат оба

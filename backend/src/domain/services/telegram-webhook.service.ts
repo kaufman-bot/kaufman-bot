@@ -4,6 +4,8 @@ import type { BotWebhookSyncPort } from '../../interfaces/bot-webhook-port.inter
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { DevTunnelService } from './dev-tunnel.service.js';
 import { createTelegramBot } from './telegram-bot.factory.js';
+import { TelegramPollingService } from './telegram-polling.service.js';
+import { getTelegramReceiveMode } from './telegram-receive-mode.js';
 
 /**
  * Infrastructure service responsible for registering and unregistering
@@ -13,6 +15,9 @@ import { createTelegramBot } from './telegram-bot.factory.js';
  * Every method is best-effort — errors are logged but never thrown into the
  * startup sequence or an HTTP response. When TELEGRAM_WEBHOOK_BASE_URL is
  * empty or unset, all operations are skipped with a single warn.
+ *
+ * When TELEGRAM_RECEIVE_MODE=polling, webhook operations are skipped and the
+ * lifecycle calls are delegated to TelegramPollingService instead.
  */
 @Injectable()
 export class TelegramWebhookService
@@ -23,6 +28,7 @@ export class TelegramWebhookService
   constructor(
     private readonly prisma: PrismaService,
     private readonly devTunnel: DevTunnelService,
+    private readonly polling: TelegramPollingService,
   ) {}
 
   /**
@@ -31,6 +37,10 @@ export class TelegramWebhookService
    * doesn't block others or the bootstrap sequence.
    */
   async onApplicationBootstrap(): Promise<void> {
+    if (getTelegramReceiveMode() === 'polling') {
+      return;
+    }
+
     const base = await this.devTunnel.getBaseUrl();
     if (!base) {
       this.logger.warn(
@@ -55,6 +65,11 @@ export class TelegramWebhookService
    * no longer exists or the base URL is not configured.
    */
   async syncById(botId: string): Promise<void> {
+    if (getTelegramReceiveMode() === 'polling') {
+      await this.polling.syncById(botId);
+      return;
+    }
+
     const base = await this.devTunnel.getBaseUrl();
     if (!base) return;
 
@@ -90,6 +105,11 @@ export class TelegramWebhookService
    * webhook pointing to our server).
    */
   async unregisterByToken(botToken: string): Promise<void> {
+    if (getTelegramReceiveMode() === 'polling') {
+      await this.polling.unregisterByToken(botToken);
+      return;
+    }
+
     const base = await this.devTunnel.getBaseUrl();
     if (!base) return;
 

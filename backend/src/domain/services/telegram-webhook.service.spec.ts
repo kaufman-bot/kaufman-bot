@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TELEGRAM_RECEIVE_MODE_ENV } from './telegram-receive-mode.js';
 import { TelegramWebhookService } from './telegram-webhook.service.js';
 
 const makePrismaMock = () => {
@@ -28,23 +29,45 @@ function createFakeBot() {
 }
 
 describe('TelegramWebhookService', () => {
+  const originalMode = process.env[TELEGRAM_RECEIVE_MODE_ENV];
   let prisma: ReturnType<typeof makePrismaMock>;
   let service: TelegramWebhookService;
   let fakeBot: ReturnType<typeof createFakeBot>;
   let devTunnel: { getBaseUrl: ReturnType<typeof vi.fn> };
+  let polling: {
+    syncById: ReturnType<typeof vi.fn>;
+    unregisterByToken: ReturnType<typeof vi.fn>;
+  };
 
   beforeEach(() => {
     vi.clearAllMocks();
+    delete process.env[TELEGRAM_RECEIVE_MODE_ENV];
     prisma = makePrismaMock();
     devTunnel = {
       getBaseUrl: vi.fn().mockResolvedValue('https://example.com'),
     };
-    service = new TelegramWebhookService(prisma.instance, devTunnel as any);
+    polling = {
+      syncById: vi.fn().mockResolvedValue(undefined),
+      unregisterByToken: vi.fn().mockResolvedValue(undefined),
+    };
+    service = new TelegramWebhookService(
+      prisma.instance,
+      devTunnel as any,
+      polling as any,
+    );
     fakeBot = createFakeBot();
     vi.spyOn(
       service as unknown as { createBot: (token: string) => unknown },
       'createBot',
     ).mockReturnValue(fakeBot);
+  });
+
+  afterEach(() => {
+    if (originalMode === undefined) {
+      delete process.env[TELEGRAM_RECEIVE_MODE_ENV];
+    } else {
+      process.env[TELEGRAM_RECEIVE_MODE_ENV] = originalMode;
+    }
   });
 
   describe('onApplicationBootstrap', () => {
@@ -144,6 +167,37 @@ describe('TelegramWebhookService', () => {
 
       expect(prisma.findUnique).not.toHaveBeenCalled();
       expect(fakeBot.api.setWebhook).not.toHaveBeenCalled();
+      expect(fakeBot.api.deleteWebhook).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('polling mode', () => {
+    beforeEach(() => {
+      process.env[TELEGRAM_RECEIVE_MODE_ENV] = 'polling';
+    });
+
+    it('skips webhook registration on bootstrap and does not resolve the tunnel', async () => {
+      await service.onApplicationBootstrap();
+
+      expect(devTunnel.getBaseUrl).not.toHaveBeenCalled();
+      expect(prisma.findMany).not.toHaveBeenCalled();
+      expect(fakeBot.api.setWebhook).not.toHaveBeenCalled();
+    });
+
+    it('delegates syncById to the polling service', async () => {
+      await service.syncById('bot-1');
+
+      expect(polling.syncById).toHaveBeenCalledWith('bot-1');
+      expect(devTunnel.getBaseUrl).not.toHaveBeenCalled();
+      expect(prisma.findUnique).not.toHaveBeenCalled();
+      expect(fakeBot.api.setWebhook).not.toHaveBeenCalled();
+    });
+
+    it('delegates unregisterByToken to the polling service', async () => {
+      await service.unregisterByToken('some-token');
+
+      expect(polling.unregisterByToken).toHaveBeenCalledWith('some-token');
+      expect(devTunnel.getBaseUrl).not.toHaveBeenCalled();
       expect(fakeBot.api.deleteWebhook).not.toHaveBeenCalled();
     });
   });
