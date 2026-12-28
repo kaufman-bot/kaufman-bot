@@ -4,7 +4,7 @@ import { ForbiddenError, NotFoundError } from '../../errors/app-error.js';
 import { ERROR_CODES } from '../../errors/error-codes.js';
 import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { parseOrThrow } from '../../errors/zod-parse.js';
-import type { ApiKey, User } from '../../generated/prisma/client.js';
+import type { ApiKey, Prisma, User } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { apiKeyExpiresAtSchema } from '../../schemas/api-key-expires-at.schema.js';
 import { apiKeyNameSchema } from '../../schemas/api-key-name.schema.js';
@@ -68,12 +68,17 @@ export class ApiKeysService {
     return { status: 'active', value: { apiKey, user: apiKey.user } };
   }
 
-  /** Creates a key for the user and returns it with the secret revealed. */
+  /**
+   * Creates a key for the user and returns it with the secret revealed.
+   * An optional transaction client lets callers issue the key atomically
+   * with their own workflow (Telegram login confirmation).
+   */
   async createForUser(
     userId: string,
     dto: CreateApiKeyRequestDto,
+    tx?: Prisma.TransactionClient,
   ): Promise<ApiKeySecretDto> {
-    const created = await this.prisma.apiKey.create({
+    const created = await (tx ?? this.prisma).apiKey.create({
       data: {
         key: generateApiKey(),
         name: parseOrThrow(

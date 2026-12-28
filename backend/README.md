@@ -291,7 +291,7 @@ Real Telegram Bot API integration via [grammY](https://grammy.dev). Each bot is 
 ### Endpoints (requires ADMIN role)
 
 - `GET /api/v1/telegram/bots` — List the calling admin's bots (tokens masked)
-- `POST /api/v1/telegram/bots` — Create a bot (body: `{ name, botToken, botUsername?, settings?, isActive? }`, 201)
+- `POST /api/v1/telegram/bots` — Create a bot (body: `{ name, botToken, botUsername?, pluginType?, isLoginActive?, settings?, isActive? }`, 201)
 - `GET /api/v1/telegram/bots/:id` — Read a single caller-owned bot (foreign/missing → 404)
 - `PATCH /api/v1/telegram/bots/:id` — Update bot fields (partial body; foreign/missing → 404)
 - `DELETE /api/v1/telegram/bots/:id` — Delete a caller-owned bot (204; webhook best-effort unregistered)
@@ -302,6 +302,7 @@ Real Telegram Bot API integration via [grammY](https://grammy.dev). Each bot is 
 - **Token masking**: `botToken` is stored verbatim but only returned as `first6…last4`; the per-bot `webhookSecret` is never surfaced in DTOs.
 - **Settings**: arbitrary JSON object (`settings: { ... }`) stored/returned as-is; `null` clears it.
 - **isActive toggle**: handled through the regular `PATCH` endpoint.
+- **Plugin types and login-active bot**: `pluginType` is `CHAT` (default) or `AUTH` (Telegram login bot). Only an active `AUTH` bot with a non-empty `botUsername` can set `isLoginActive: true` (`400` otherwise, nothing changes). Enabling is transactional: every other bot is reset to `isLoginActive: false`. Disabling the bot, switching its type to `CHAT` or clearing `botUsername` auto-resets `isLoginActive` to `false`.
 - **Webhook lifecycle** (`TelegramWebhookService`): on app start, best-effort `setWebhook` for all active bots; on create/update/enable → set, on disable → delete, on delete → unregister. Errors are logged, never thrown. When `TELEGRAM_WEBHOOK_BASE_URL` is empty, registration is skipped with a warning.
 - **Environment**: `TELEGRAM_WEBHOOK_BASE_URL` (public HTTPS origin; e.g. `https://your-domain.com` → webhook URL becomes `https://your-domain.com/api/telegram/webhook/<botId>`).
 
@@ -316,6 +317,16 @@ Once a user's target is a bot, the user obtains a one-time **deep-link** to star
 - `POST /api/v1/telegram/launch` — (requires authenticated user with a bot target). Returns `{ url, token }` where `url` is `https://t.me/<botUsername>?start=<token>`. Returns `400` when target is mock-server or the bot has no `botUsername`.
 
 The **transport gate** (`ChatService.assertTransportActive`): when the user's target bot exists and `isActive === false`, `POST /api/v1/chat/messages` and `POST /api/v1/chat/button-callbacks` return `409 Conflict` before persisting anything. Active bots and mock-server targets pass through normally (201).
+
+### Telegram login (AUTH bot)
+
+The single active `AUTH` bot (`isLoginActive: true`) can authorize users on the site without a password. Public endpoints (no API-key guard):
+
+- `GET /api/v1/auth/telegram` — `{ enabled, botName, botUsername }`; `enabled` is `true` only when an active `AUTH` bot with `isLoginActive: true` and a `botUsername` exists (`botName`/`botUsername` are `null` otherwise).
+- `POST /api/v1/auth/telegram/sessions` — `201 { hash, url, botUsername, expiresAt }`; the raw 43-char `randomBytes(32).toString('base64url')` hash is returned once, only its SHA-256 digest is stored, the session lives 10 minutes and `url` is `https://t.me/<botUsername>?start=<hash>`. `400` when no active login bot is configured.
+- `GET /api/v1/auth/telegram/sessions/:hash` — `200 { status, apiKey? }`: `PENDING` before confirmation; the first poll after confirmation atomically flips `CONFIRMED → CONSUMED` and returns the API key secret once; later polls return `CONSUMED` without a key; expired sessions return computed `EXPIRED`; an unknown hash is `404`.
+
+`TelegramAuthPlugin` (`domain/plugins/auth/telegram-auth.plugin.ts`) handles updates of `AUTH` bots routed by `TelegramBridgeService` after the usual webhook-secret and `isActive` checks: `/start <hash>` confirms the session in one transaction through `TelegramLoginService.confirmLogin` (session `PENDING → CONFIRMED`, find-or-create `TelegramAuthIdentity` and an active `USER` with synthetic e-mail `telegram-<id>@telegram.local`, issue API key `Telegram login`, bind the chat only when the user has no Telegram target yet) and replies with success/error. Any other text, `/start` without a hash or a callback press gets a short hint, `answerCallbackQuery` is acknowledged, and neither `ChatService` nor `BOT_PLUGINS` is involved. Replies are best-effort with a 3 s timeout (`AUTH_REPLY_TIMEOUT_MS`), so a Telegram delivery failure never rolls back a confirmed login. Bot senders are cached in the shared `TelegramSenderRegistry` used by both the bridge and the auth plugin. The public login endpoints currently have no rate limiting (tracked in the backlog: short-lived one-time 256-bit hashes).
 
 ## Taxi Ordering
 

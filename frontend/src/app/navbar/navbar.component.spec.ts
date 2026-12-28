@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
+import { TelegramLoginService } from '../domain/login/telegram-login.service';
 import { SessionService } from '../session.service';
 import { NavbarComponent } from './navbar.component';
 
@@ -7,6 +8,16 @@ describe('NavbarComponent', () => {
   let component: NavbarComponent;
   let fixture: ComponentFixture<NavbarComponent>;
   let sessionService: SessionService;
+  let telegramLoginSpy: {
+    enabled: jest.Mock;
+    isWaiting: jest.Mock;
+    status: jest.Mock;
+    error: jest.Mock;
+    botName: jest.Mock;
+    botUsername: jest.Mock;
+    loadConfig: jest.Mock;
+    startLogin: jest.Mock;
+  };
 
   beforeEach(async () => {
     const sessionSpy = {
@@ -18,11 +29,23 @@ describe('NavbarComponent', () => {
       launchTelegram: jest.fn(),
     } as unknown as SessionService;
 
+    telegramLoginSpy = {
+      enabled: jest.fn().mockReturnValue(false),
+      isWaiting: jest.fn().mockReturnValue(false),
+      status: jest.fn().mockReturnValue('idle'),
+      error: jest.fn().mockReturnValue(null),
+      botName: jest.fn().mockReturnValue(null),
+      botUsername: jest.fn().mockReturnValue(null),
+      loadConfig: jest.fn(),
+      startLogin: jest.fn(),
+    };
+
     await TestBed.configureTestingModule({
       imports: [NavbarComponent],
       providers: [
         provideRouter([]),
         { provide: SessionService, useValue: sessionSpy },
+        { provide: TelegramLoginService, useValue: telegramLoginSpy },
       ],
     }).compileComponents();
 
@@ -164,5 +187,90 @@ describe('NavbarComponent', () => {
     fixture.detectChanges();
 
     expect(sessionService.launchTelegram).toHaveBeenCalled();
+  });
+
+  it('should load telegram login config on init', () => {
+    fixture.detectChanges();
+
+    expect(telegramLoginSpy.loadConfig).toHaveBeenCalled();
+  });
+
+  it('should show telegram login button next to login when enabled', () => {
+    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(false);
+    telegramLoginSpy.enabled.mockReturnValue(true);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    expect(compiled.querySelector('.btn-login')).toBeTruthy();
+    const btn = compiled.querySelector(
+      '.btn-telegram-login',
+    ) as HTMLButtonElement;
+    expect(btn).toBeTruthy();
+    expect(btn.textContent).toContain('Войти с помощью Telegram');
+  });
+
+  it('should hide telegram login button when disabled', () => {
+    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(false);
+    telegramLoginSpy.enabled.mockReturnValue(false);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    expect(compiled.querySelector('.btn-telegram-login')).toBeFalsy();
+  });
+
+  it('should hide telegram login button for authenticated users', () => {
+    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(true);
+    telegramLoginSpy.enabled.mockReturnValue(true);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    expect(compiled.querySelector('.btn-telegram-login')).toBeFalsy();
+  });
+
+  it('should call startLogin on telegram login button click', () => {
+    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(false);
+    telegramLoginSpy.enabled.mockReturnValue(true);
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    const btn = compiled.querySelector(
+      '.btn-telegram-login',
+    ) as HTMLButtonElement;
+    btn.click();
+    fixture.detectChanges();
+
+    expect(telegramLoginSpy.startLogin).toHaveBeenCalled();
+  });
+
+  it('should disable the telegram login button and show waiting status', () => {
+    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(false);
+    telegramLoginSpy.enabled.mockReturnValue(true);
+    telegramLoginSpy.isWaiting.mockReturnValue(true);
+    telegramLoginSpy.status.mockReturnValue('waiting');
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    const btn = compiled.querySelector(
+      '.btn-telegram-login',
+    ) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(
+      compiled.querySelector('.telegram-login-status')?.textContent,
+    ).toContain('Ожидание');
+  });
+
+  it('should show the telegram login error message', () => {
+    (sessionService.isAuthenticated as jest.Mock).mockReturnValue(false);
+    telegramLoginSpy.enabled.mockReturnValue(true);
+    telegramLoginSpy.status.mockReturnValue('error');
+    telegramLoginSpy.error.mockReturnValue(
+      'Время ожидания входа через Telegram истекло.',
+    );
+    fixture.detectChanges();
+
+    const compiled = fixture.nativeElement as HTMLElement;
+    expect(
+      compiled.querySelector('.telegram-login-error')?.textContent,
+    ).toContain('истекло');
   });
 });

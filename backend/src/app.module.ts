@@ -28,14 +28,17 @@ import { MockBotController } from './domain/controllers/mock-bot.controller.js';
 import { TaxiOrdersController } from './domain/controllers/taxi-orders.controller.js';
 import { TaxiPricingController } from './domain/controllers/taxi-pricing.controller.js';
 import { TelegramLaunchController } from './domain/controllers/telegram-launch.controller.js';
+import { TelegramLoginController } from './domain/controllers/telegram-login.controller.js';
 import { TelegramWebhookController } from './domain/controllers/telegram-webhook.controller.js';
 import { TimeController } from './domain/controllers/time.controller.js';
+import { TelegramAuthPlugin } from './domain/plugins/auth/telegram-auth.plugin.js';
 import { BOT_PLUGINS } from './domain/plugins/bot-plugin.interface.js';
 import { BotPluginsService } from './domain/plugins/bot-plugins.service.js';
 import { PingPongPlugin } from './domain/plugins/ping-pong/ping-pong.plugin.js';
 import { SettingsPlugin } from './domain/plugins/settings/settings.plugin.js';
 import { TaxiCarAssignmentService } from './domain/plugins/taxi/taxi-car-assignment.service.js';
 import { TaxiPlugin } from './domain/plugins/taxi/taxi.plugin.js';
+import { TELEGRAM_BOT_UPDATE_HANDLERS } from './domain/plugins/telegram-bot-handler.interface.js';
 import { TimePlugin } from './domain/plugins/time/time.plugin.js';
 import { AuthService } from './domain/services/auth.service.js';
 import { ChatEventsService } from './domain/services/chat-events.service.js';
@@ -47,6 +50,8 @@ import { TaxiOrdersService } from './domain/services/taxi-orders.service.js';
 import { TaxiPricingService } from './domain/services/taxi-pricing.service.js';
 import { TelegramBindingService } from './domain/services/telegram-binding.service.js';
 import { TelegramBridgeService } from './domain/services/telegram-bridge.service.js';
+import { TelegramLoginService } from './domain/services/telegram-login.service.js';
+import { TelegramSenderRegistry } from './domain/services/telegram-sender-registry.service.js';
 import { TelegramWebhookService } from './domain/services/telegram-webhook.service.js';
 import { HttpExceptionFilter } from './errors/http-exception.filter.js';
 import { BOT_WEBHOOK_SYNC_PORT } from './interfaces/bot-webhook-port.interface.js';
@@ -97,6 +102,7 @@ const isProd = process.env.NODE_ENV === 'production';
     ButtonPresetsController,
     TelegramBotsController,
     TelegramLaunchController,
+    TelegramLoginController,
     TelegramWebhookController,
     TaxiCatalogController,
     TaxiOrdersController,
@@ -118,6 +124,8 @@ const isProd = process.env.NODE_ENV === 'production';
     TelegramBotsService,
     TelegramBindingService,
     TelegramBridgeService,
+    TelegramLoginService,
+    TelegramSenderRegistry,
     DevTunnelService,
     TelegramWebhookService,
     {
@@ -148,6 +156,12 @@ const isProd = process.env.NODE_ENV === 'production';
     TimePlugin,
     SettingsPlugin,
     TaxiPlugin,
+    TelegramAuthPlugin,
+    {
+      provide: TELEGRAM_BOT_UPDATE_HANDLERS,
+      useFactory: (auth: TelegramAuthPlugin) => [auth],
+      inject: [TelegramAuthPlugin],
+    },
     {
       provide: BOT_PLUGINS,
       useFactory: (

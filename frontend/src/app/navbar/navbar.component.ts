@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
-import { Component, inject } from '@angular/core';
+import { Component, OnInit, inject } from '@angular/core';
 import { RouterLink, RouterLinkActive } from '@angular/router';
+import { TelegramLoginService } from '../domain/login/telegram-login.service';
 import { SessionService } from '../session.service';
 
 @Component({
@@ -68,6 +69,29 @@ import { SessionService } from '../session.service';
         </ng-container>
         <ng-template #loginLink>
           <a routerLink="/login" class="btn-login">Вход</a>
+          <button
+            *ngIf="telegramLogin.enabled()"
+            class="btn-telegram-login"
+            type="button"
+            [disabled]="telegramLogin.isWaiting()"
+            (click)="onTelegramLogin()"
+          >
+            Войти с помощью Telegram
+          </button>
+          <span
+            *ngIf="telegramLogin.isWaiting()"
+            class="telegram-login-status"
+            role="status"
+          >
+            Ожидание подтверждения…
+          </span>
+          <span
+            *ngIf="telegramLogin.status() === 'error' && telegramLogin.error()"
+            class="telegram-login-status telegram-login-error"
+            role="alert"
+          >
+            {{ telegramLogin.error() }}
+          </span>
         </ng-template>
       </div>
     </nav>
@@ -199,11 +223,47 @@ import { SessionService } from '../session.service';
       .btn-launch-tg:hover {
         background: #229ed9;
       }
+
+      .btn-telegram-login {
+        padding: 0.5rem 1rem;
+        font-size: 0.875rem;
+        font-weight: 600;
+        color: #fff;
+        background: #2aabee;
+        border: none;
+        border-radius: 6px;
+        cursor: pointer;
+        transition: background 0.2s;
+      }
+
+      .btn-telegram-login:hover:not(:disabled) {
+        background: #229ed9;
+      }
+
+      .btn-telegram-login:disabled {
+        opacity: 0.6;
+        cursor: not-allowed;
+      }
+
+      .telegram-login-status {
+        color: #94a3b8;
+        font-size: 0.75rem;
+        max-width: 220px;
+      }
+
+      .telegram-login-error {
+        color: #f87171;
+      }
     `,
   ],
 })
-export class NavbarComponent {
+export class NavbarComponent implements OnInit {
   session = inject(SessionService);
+  readonly telegramLogin = inject(TelegramLoginService);
+
+  ngOnInit(): void {
+    this.telegramLogin.loadConfig();
+  }
 
   onLogout(): void {
     this.session.logout();
@@ -211,5 +271,9 @@ export class NavbarComponent {
 
   onLaunchTelegram(): void {
     this.session.launchTelegram();
+  }
+
+  onTelegramLogin(): void {
+    this.telegramLogin.startLogin();
   }
 }

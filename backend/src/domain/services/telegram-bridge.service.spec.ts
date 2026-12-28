@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TelegramSender } from '../../interfaces/telegram-sender.interface.js';
 import type { PrismaService } from '../../prisma/prisma.service.js';
 import type { ChatEvent } from '../interfaces/chat-event.interface.js';
+import type { TelegramBotUpdateHandler } from '../plugins/telegram-bot-handler.interface.js';
 import type { ChatEventsService } from './chat-events.service.js';
 import type { ChatService } from './chat.service.js';
 import type { TelegramBindingService } from './telegram-binding.service.js';
 import { TelegramBridgeService } from './telegram-bridge.service.js';
+import { TelegramSenderRegistry } from './telegram-sender-registry.service.js';
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -65,6 +67,11 @@ describe('TelegramBridgeService', () => {
     submitButtonCallback: ReturnType<typeof vi.fn>;
   };
   let bindingMock: { consumeToken: ReturnType<typeof vi.fn> };
+  let senderRegistry: TelegramSenderRegistry;
+  let authHandlerMock: {
+    pluginType: 'AUTH';
+    handle: ReturnType<typeof vi.fn>;
+  };
   let senderMock: TelegramSender & {
     sendMessage: Mock;
     editMessageText: Mock;
@@ -84,16 +91,22 @@ describe('TelegramBridgeService', () => {
     };
     bindingMock = { consumeToken: vi.fn().mockResolvedValue(true) };
     senderMock = makeSenderMock();
+    senderRegistry = new TelegramSenderRegistry();
+    // Spy on the registry factory to avoid real grammy instantiation.
+    vi.spyOn(senderRegistry as any, 'createSender').mockReturnValue(senderMock);
+    authHandlerMock = {
+      pluginType: 'AUTH',
+      handle: vi.fn().mockResolvedValue(undefined),
+    };
 
     service = new TelegramBridgeService(
       prismaMock as unknown as PrismaService,
       chatEventsMock as unknown as ChatEventsService,
       chatServiceMock as unknown as ChatService,
       bindingMock as unknown as TelegramBindingService,
+      senderRegistry,
+      [authHandlerMock as unknown as TelegramBotUpdateHandler],
     );
-
-    // Spy on createSender to avoid real grammy instantiation.
-    vi.spyOn(service as any, 'createSender').mockReturnValue(senderMock);
 
     // Trigger bootstrap to set up the outgoing subscription.
     service.onApplicationBootstrap();
@@ -461,6 +474,7 @@ describe('TelegramBridgeService', () => {
         webhookSecret: validSecret,
         isActive: true,
         botToken: 'fake-token',
+        pluginType: 'CHAT',
       });
     });
 
@@ -490,6 +504,7 @@ describe('TelegramBridgeService', () => {
         webhookSecret: validSecret,
         isActive: false,
         botToken: 'fake-token',
+        pluginType: 'CHAT',
       });
 
       const result = await service.handleUpdate(
@@ -499,6 +514,90 @@ describe('TelegramBridgeService', () => {
       );
       expect(result).toBe(true); // handled (by ignoring)
       expect(chatServiceMock.sendMessage).not.toHaveBeenCalled();
+    });
+
+    describe('plugin type routing', () => {
+      const authBot = {
+        id: 'bot-auth',
+        name: 'Auth Bot',
+        webhookSecret: validSecret,
+        isActive: true,
+        botToken: 'auth-token',
+        pluginType: 'AUTH',
+      };
+
+      it('routes an AUTH bot update to the AUTH handler, not the chat bridge', async () => {
+        prismaMock.telegramBot.findUnique.mockResolvedValue(authBot);
+        const update = {
+          message: {
+            text: '/start raw-hash',
+            chat: { id: 500 },
+            from: { id: 500 },
+          },
+        } as any;
+
+        const result = await service.handleUpdate(
+          'bot-auth',
+          update,
+          validSecret,
+        );
+
+        expect(result).toBe(true);
+        expect(authHandlerMock.handle).toHaveBeenCalledWith({
+          botId: 'bot-auth',
+          botToken: 'auth-token',
+          botName: 'Auth Bot',
+          update,
+        });
+        expect(chatServiceMock.sendMessage).not.toHaveBeenCalled();
+        expect(chatServiceMock.submitButtonCallback).not.toHaveBeenCalled();
+        expect(bindingMock.consumeToken).not.toHaveBeenCalled();
+      });
+
+      it('checks the secret before routing to the AUTH handler', async () => {
+        prismaMock.telegramBot.findUnique.mockResolvedValue(authBot);
+
+        const result = await service.handleUpdate(
+          'bot-auth',
+          { message: { text: '/start raw-hash', chat: { id: 500 } } } as any,
+          'wrong',
+        );
+
+        expect(result).toBe(false);
+        expect(authHandlerMock.handle).not.toHaveBeenCalled();
+      });
+
+      it('ignores updates for an inactive AUTH bot', async () => {
+        prismaMock.telegramBot.findUnique.mockResolvedValue({
+          ...authBot,
+          isActive: false,
+        });
+
+        const result = await service.handleUpdate(
+          'bot-auth',
+          { message: { text: '/start raw-hash', chat: { id: 500 } } } as any,
+          validSecret,
+        );
+
+        expect(result).toBe(true);
+        expect(authHandlerMock.handle).not.toHaveBeenCalled();
+      });
+
+      it('keeps CHAT bots on the existing bridge logic without calling the AUTH handler', async () => {
+        const update = {
+          message: { text: 'hello', chat: { id: 12345 }, message_id: 1 },
+        } as any;
+        prismaMock.user.findFirst.mockResolvedValue({
+          id: 'user-1',
+          telegramBotId: 'bot-1',
+          telegramChatId: '12345',
+        });
+
+        await service.handleUpdate('bot-1', update, validSecret);
+
+        expect(authHandlerMock.handle).not.toHaveBeenCalled();
+        expect(chatServiceMock.sendMessage).toHaveBeenCalledTimes(1);
+      });
     });
 
     describe('/start <token>', () => {

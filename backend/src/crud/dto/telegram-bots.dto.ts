@@ -33,6 +33,19 @@ export class TelegramBotDto {
 
   @ApiProperty({
     description:
+      'Bot plugin routing kind: CHAT is the ordinary conversation bot, AUTH is the login bot',
+    enum: ['CHAT', 'AUTH'],
+  })
+  pluginType: 'CHAT' | 'AUTH';
+
+  @ApiProperty({
+    description:
+      'Whether this bot is the single active bot used to log in via Telegram',
+  })
+  isLoginActive: boolean;
+
+  @ApiProperty({
+    description:
       'Arbitrary per-bot settings object (opaque to the server today), or ' +
       'null when none were stored.',
     nullable: true,
@@ -102,6 +115,22 @@ export class CreateTelegramBotRequestDto {
     default: true,
   })
   isActive?: boolean;
+
+  @ApiProperty({
+    description: 'Bot plugin routing kind (defaults to CHAT)',
+    required: false,
+    enum: ['CHAT', 'AUTH'],
+    default: 'CHAT',
+  })
+  pluginType?: 'CHAT' | 'AUTH';
+
+  @ApiProperty({
+    description:
+      'Make this bot the active login bot (requires pluginType AUTH, isActive true and botUsername)',
+    required: false,
+    default: false,
+  })
+  isLoginActive?: boolean;
 }
 
 /**
@@ -132,4 +161,10 @@ export class UpdateTelegramBotRequestDto {
 
   @ApiProperty({ required: false })
   isActive?: boolean;
+
+  @ApiProperty({ required: false, enum: ['CHAT', 'AUTH'] })
+  pluginType?: 'CHAT' | 'AUTH';
+
+  @ApiProperty({ required: false })
+  isLoginActive?: boolean;
 }

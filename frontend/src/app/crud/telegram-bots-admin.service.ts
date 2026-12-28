@@ -1,4 +1,4 @@
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Injectable, inject, signal } from '@angular/core';
 import type { Observable } from 'rxjs';
 import {
@@ -14,12 +14,23 @@ import { CrudDataSource } from './crud-data-source';
 
 const API_V1 = '/api/v1';
 
+/** Backend message fragment of `TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE` (400). */
+const LOGIN_NOT_ELIGIBLE_MARKER = 'pluginType is AUTH';
+
+/** Russian explanation for rejecting an ineligible login bot. */
+export const LOGIN_NOT_ELIGIBLE_MESSAGE =
+  'Активным ботом для входа может быть только включённый бот типа AUTH с заполненным username.';
+
+export type TelegramBotPluginType = 'CHAT' | 'AUTH';
+
 export interface TelegramBot {
   id: string;
   name: string;
   botToken: string; // masked on read
   botUsername: string | null;
   isActive: boolean;
+  pluginType: TelegramBotPluginType;
+  isLoginActive: boolean;
   settings: Record<string, unknown> | null;
   ownerId: string;
   createdAt: string;
@@ -36,6 +47,24 @@ export interface AdminUser {
 }
 
 /**
+ * Maps a bot write failure to a human-readable message: the backend's
+ * eligibility rejection gets a Russian explanation instead of its English
+ * text, everything else goes through `describeApiError`.
+ */
+export function describeTelegramBotError(error: unknown): string {
+  if (error instanceof HttpErrorResponse) {
+    const message = (error.error as { message?: unknown } | null)?.message;
+    if (
+      typeof message === 'string' &&
+      message.includes(LOGIN_NOT_ELIGIBLE_MARKER)
+    ) {
+      return LOGIN_NOT_ELIGIBLE_MESSAGE;
+    }
+  }
+  return describeApiError(error);
+}
+
+/**
  * Reactive data source of the caller-owned bots (crud zone, spec
  * generic-crud): the items/loading/error triplet and auto-reload after
  * writes come from CrudDataSource; every failure maps to a human-readable
@@ -46,7 +75,7 @@ export class TelegramBotsSource extends CrudDataSource<TelegramBot> {
   private readonly http = inject(HttpClient);
 
   protected override mapError(error: unknown): string {
-    return describeApiError(error);
+    return describeTelegramBotError(error);
   }
 
   protected override async write(
@@ -55,7 +84,7 @@ export class TelegramBotsSource extends CrudDataSource<TelegramBot> {
     try {
       await super.write(operation);
     } catch (error) {
-      throw new Error(describeApiError(error));
+      throw new Error(describeTelegramBotError(error));
     }
   }
 
@@ -71,6 +100,8 @@ export class TelegramBotsSource extends CrudDataSource<TelegramBot> {
     botUsername?: string;
     settings?: Record<string, unknown> | null;
     isActive?: boolean;
+    pluginType?: TelegramBotPluginType;
+    isLoginActive?: boolean;
   }): Promise<void> {
     return this.write(() =>
       firstValueFrom(
@@ -86,6 +117,8 @@ export class TelegramBotsSource extends CrudDataSource<TelegramBot> {
       botToken: string;
       botUsername: string | null;
       isActive: boolean;
+      pluginType: TelegramBotPluginType;
+      isLoginActive: boolean;
       settings: Record<string, unknown> | null;
     }>,
   ): Promise<void> {
