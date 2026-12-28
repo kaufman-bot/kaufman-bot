@@ -4,11 +4,13 @@ import { ERROR_CODES } from '../../errors/error-codes.js';
 import { ERROR_MESSAGES } from '../../errors/error-messages.js';
 import { parseOrThrow } from '../../errors/zod-parse.js';
 import { Prisma } from '../../generated/prisma/client.js';
+import type { TelegramBotPluginType } from '../../generated/prisma/enums.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
   botNameErrorCode,
   botNameSchema,
 } from '../../schemas/bot-name.schema.js';
+import { botPluginTypeSchema } from '../../schemas/bot-plugin-type.schema.js';
 import { botSettingsSchema } from '../../schemas/bot-settings.schema.js';
 import {
   botTokenErrorCode,
@@ -30,6 +32,8 @@ type TelegramBotRow = {
   botToken: string;
   botUsername: string | null;
   isActive: boolean;
+  pluginType: TelegramBotPluginType;
+  isLoginActive: boolean;
   settings: unknown;
   createdAt: Date;
   updatedAt: Date;
@@ -63,29 +67,61 @@ export class TelegramBotsService {
       dto.botUsername,
       ERROR_CODES.TELEGRAM_BOT_USERNAME_TOO_LONG,
     );
+    const pluginType =
+      dto.pluginType !== undefined
+        ? parseOrThrow(
+            botPluginTypeSchema,
+            dto.pluginType,
+            ERROR_CODES.TELEGRAM_BOT_PLUGIN_TYPE_INVALID,
+          )
+        : ('CHAT' as const);
+    const isActive = dto.isActive === false ? false : true;
+    const isLoginActive =
+      dto.isLoginActive !== undefined
+        ? requireBoolean(dto.isLoginActive, 'isLoginActive')
+        : false;
+    if (
+      isLoginActive &&
+      !this.isLoginEligible({ pluginType, isActive, botUsername })
+    ) {
+      throw new ValidationError(
+        ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+      );
+    }
 
-    const row = await this.prisma.telegramBot.create({
-      data: {
-        ownerId,
-        name,
-        botToken,
-        ...(botUsername !== undefined && botUsername !== null
-          ? { botUsername }
-          : {}),
-        ...(dto.settings !== undefined
-          ? {
-              settings: this.toSettingsInput(
-                parseOrThrow(
-                  botSettingsSchema,
-                  dto.settings,
-                  ERROR_CODES.TELEGRAM_BOT_SETTINGS_INVALID,
-                ),
+    const data = {
+      ownerId,
+      name,
+      botToken,
+      ...(botUsername !== undefined && botUsername !== null
+        ? { botUsername }
+        : {}),
+      ...(dto.settings !== undefined
+        ? {
+            settings: this.toSettingsInput(
+              parseOrThrow(
+                botSettingsSchema,
+                dto.settings,
+                ERROR_CODES.TELEGRAM_BOT_SETTINGS_INVALID,
               ),
-            }
-          : {}),
-        isActive: dto.isActive === false ? false : true,
-      },
-    });
+            ),
+          }
+        : {}),
+      isActive,
+      pluginType,
+      isLoginActive,
+    };
+
+    const row = isLoginActive
+      ? await this.prisma.$transaction(async (tx) => {
+          await tx.telegramBot.updateMany({
+            where: { isLoginActive: true },
+            data: { isLoginActive: false },
+          });
+          return tx.telegramBot.create({ data });
+        })
+      : await this.prisma.telegramBot.create({ data });
 
     return this.toDto(row);
   }
@@ -129,6 +165,8 @@ export class TelegramBotsService {
       botUsername?: string | null;
       settings?: Prisma.NullableJsonNullValueInput | Prisma.InputJsonValue;
       isActive?: boolean;
+      pluginType?: TelegramBotPluginType;
+      isLoginActive?: boolean;
     } = {};
 
     if (dto.name !== undefined) {
@@ -160,6 +198,16 @@ export class TelegramBotsService {
     if (dto.isActive !== undefined) {
       data.isActive = requireBoolean(dto.isActive, 'isActive');
     }
+    if (dto.pluginType !== undefined) {
+      data.pluginType = parseOrThrow(
+        botPluginTypeSchema,
+        dto.pluginType,
+        ERROR_CODES.TELEGRAM_BOT_PLUGIN_TYPE_INVALID,
+      );
+    }
+    if (dto.isLoginActive !== undefined) {
+      data.isLoginActive = requireBoolean(dto.isLoginActive, 'isLoginActive');
+    }
 
     if (Object.keys(data).length === 0) {
       throw new ValidationError(
@@ -168,11 +216,65 @@ export class TelegramBotsService {
       );
     }
 
-    const updated = await this.prisma.telegramBot.updateMany({
+    const existing = await this.prisma.telegramBot.findFirst({
       where: { id, ownerId },
-      data,
     });
-    if (updated.count === 0) {
+    if (!existing) {
+      throw new NotFoundError(
+        ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
+        ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
+      );
+    }
+
+    const effectivePluginType = data.pluginType ?? existing.pluginType;
+    const effectiveIsActive = data.isActive ?? existing.isActive;
+    const effectiveBotUsername =
+      data.botUsername !== undefined ? data.botUsername : existing.botUsername;
+    const eligible = this.isLoginEligible({
+      pluginType: effectivePluginType,
+      isActive: effectiveIsActive,
+      botUsername: effectiveBotUsername,
+    });
+
+    const requestedLoginActive = data.isLoginActive;
+    if (requestedLoginActive === true) {
+      if (!eligible) {
+        throw new ValidationError(
+          ERROR_CODES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+          ERROR_MESSAGES.TELEGRAM_BOT_LOGIN_NOT_ELIGIBLE,
+        );
+      }
+    } else if (
+      requestedLoginActive === undefined &&
+      !eligible &&
+      existing.isLoginActive
+    ) {
+      // Turning the bot off, switching it to CHAT or clearing its username
+      // must not leave it flagged as the active login bot.
+      data.isLoginActive = false;
+    }
+
+    let updatedCount: number;
+    if (requestedLoginActive === true) {
+      updatedCount = await this.prisma.$transaction(async (tx) => {
+        await tx.telegramBot.updateMany({
+          where: { isLoginActive: true, id: { not: id } },
+          data: { isLoginActive: false },
+        });
+        const result = await tx.telegramBot.updateMany({
+          where: { id, ownerId },
+          data,
+        });
+        return result.count;
+      });
+    } else {
+      const updated = await this.prisma.telegramBot.updateMany({
+        where: { id, ownerId },
+        data,
+      });
+      updatedCount = updated.count;
+    }
+    if (updatedCount === 0) {
       throw new NotFoundError(
         ERROR_CODES.TELEGRAM_BOT_NOT_FOUND,
         ERROR_MESSAGES.TELEGRAM_BOT_NOT_FOUND,
@@ -226,6 +328,19 @@ export class TelegramBotsService {
     });
   }
 
+  private isLoginEligible(input: {
+    pluginType: TelegramBotPluginType;
+    isActive: boolean;
+    botUsername: string | null | undefined;
+  }): boolean {
+    return (
+      (input.pluginType === 'AUTH' || input.pluginType === 'MIXED') &&
+      input.isActive &&
+      typeof input.botUsername === 'string' &&
+      input.botUsername.length > 0
+    );
+  }
+
   private toSettingsInput(
     value: Record<string, unknown> | null,
   ): Prisma.NullableJsonNullValueInput | Prisma.InputJsonValue {
@@ -249,6 +364,8 @@ export class TelegramBotsService {
       botToken: this.maskToken(row.botToken),
       botUsername: row.botUsername,
       isActive: row.isActive,
+      pluginType: row.pluginType,
+      isLoginActive: row.isLoginActive,
       settings:
         row.settings && typeof row.settings === 'object'
           ? (row.settings as Record<string, unknown>)

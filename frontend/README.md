@@ -65,12 +65,69 @@ infrastructure at the `app/` root (`app.component` with the navbar,
   `telegram-bots-admin/`, the taxi dictionary pages + layout shell in
   `taxi/`, and the generated-SDK helpers (`sdk-client.ts`, `sdk-error.ts`).
 - `domain/` — business-logic screens: `chat/`, `mock-bot/`, `dashboard/`,
-  `login/`, and the taxi use-case pages + services in `taxi/` (orders,
+  `login/`, `profile/`, and the taxi use-case pages + services in `taxi/` (orders,
   price matrix with auto-calc).
 
 Dependency rule: **crud → domain is forbidden; domain → crud is allowed** —
 mirroring the backend split (see
 [`../backend/README.md`](../backend/README.md#source-layout-crud-vs-domain)).
+
+## Вход через Telegram
+
+[`TelegramLoginService`](src/app/domain/login/telegram-login.service.ts)
+инкапсулирует публичный вход через активного Telegram-бота:
+
+- загружает доступность один раз через `GET /api/v1/auth/telegram` (ошибка
+  загрузки трактуется как `enabled = false`, поэтому кнопка просто скрыта);
+- по клику создаёт браузерную сессию `POST /api/v1/auth/telegram/sessions`,
+  открывает deep-link `https://t.me/<bot>?start=<хэш>` в новой вкладке и
+  опрашивает `GET /api/v1/auth/telegram/sessions/:hash` примерно раз в 2 секунды
+  до `expiresAt` (таймер и подписки чистятся при отмене и уничтожении сервиса);
+- при `CONFIRMED` вызывает обычный `SessionService.login(apiKey)` и переходит на
+  `/chat`, при `EXPIRED`/`CONSUMED`/ошибке показывает сообщение и останавливает
+  опрос; повторный клик после выхода создаёт новую сессию с новым хэшем.
+
+Для неавторизованного пользователя кнопка «Войти с помощью Telegram» рядом с
+«Вход» в [`navbar`](src/app/navbar/navbar.component.ts) и на странице
+[`/login`](src/app/domain/login/login.component.ts) видна только когда
+`enabled: true`; там же показываются ожидание подтверждения и ошибки/истечение.
+Jest-спеки (`telegram-login.service.spec.ts`, `navbar.component.spec.ts`,
+`login.component.spec.ts`) покрывают успех, истечение, ошибки, остановку опроса
+и видимость/запуск кнопки (`npm test`).
+
+### Админка Telegram-ботов
+
+В [админке ботов](src/app/crud/telegram-bots-admin/telegram-bots-admin.component.ts)
+(`/telegram-bots`) в форме создания/редактирования и в таблице доступны
+новые поля:
+
+- `pluginType` — select `CHAT` (обычный чат-бот), `AUTH` (бот авторизации,
+  обслуживает вход через Telegram) или `MIXED` (чат и авторизация одновременно);
+- `isLoginActive` — чекбокс «Активный бот для входа» в форме и одноимённая
+  колонка-чекбокс в таблице. После успешного сохранения список перезагружается
+  с бэкенда, поэтому автоматический сброс признака у другого бота сразу виден;
+  если бэкенд отклонил включение (например, бот не `AUTH`/`MIXED`, выключен или
+  без `username`), чекбокс в таблице возвращается в прежнее состояние и под
+  таблицей показывается понятное сообщение об ошибке.
+
+Сервис [`TelegramBotsSource`](src/app/crud/telegram-bots-admin.service.ts)
+передаёт новые поля в `POST/PATCH /api/v1/telegram/bots` и переводит отказ
+допустимости активного бота для входа в русское пояснение. Jest-спеки
+`telegram-bots-admin.component.spec.ts` и `telegram-bots-admin.service.spec.ts`
+покрывают колонки, переключатель, автосброс, ошибку и отправляемые поля.
+
+## Профиль
+
+Раздел [`/profile`](src/app/domain/profile/profile.component.ts) доступен
+авторизованному пользователю по ссылке «Профиль» в навбаре (под
+`requireAuthGuard`). Он показывает e-mail, роль и назначенного Telegram-бота
+(или мок-сервер). Кнопка «Привязать Telegram» выполняет ту же логику, что
+раньше кнопка «Запустить телеграм бота» в навбаре: `POST /api/v1/telegram/launch`
+создаёт одноразовый deep-link и открывает `t.me/<bot>?start=<token>` для
+привязки чата к аккаунту. Если пользователю не назначен Telegram-бот, кнопка
+неактивна и показывается пояснение. Jest-спека
+`domain/profile/profile.component.spec.ts` покрывает отображение данных,
+запуск привязки и недоступность кнопки для мок-цели.
 
 ## Chat UI: badges, quotes and identity colors
 

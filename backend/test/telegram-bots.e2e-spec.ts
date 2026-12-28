@@ -110,6 +110,8 @@ describe('Telegram bots (e2e, running backend)', () => {
       expect(created.botToken).toContain('…'); // masked
       expect(created.botUsername).toBe('my_support_bot');
       expect(created.isActive).toBe(true);
+      expect(created.pluginType).toBe('CHAT');
+      expect(created.isLoginActive).toBe(false);
       createdBotIds.push(created.id);
 
       // Listing shows the new bot.
@@ -164,6 +166,245 @@ describe('Telegram bots (e2e, running backend)', () => {
       });
 
       expect(result.response?.status).toBe(400);
+    });
+  });
+
+  describe('pluginType and login-active invariants', () => {
+    async function createAuthBot(
+      owner: ActivityHelper,
+      name: string,
+      overrides: Record<string, unknown> = {},
+    ): Promise<TelegramBotDto> {
+      const result = await owner.sdk.telegramBotsControllerCreateV1({
+        body: {
+          name,
+          botToken: `123456:AAH${owner.randomSha7}AuthBotToken`,
+          botUsername: `auth_${owner.randomSha7}_bot`,
+          pluginType: 'AUTH',
+          ...overrides,
+        } as any,
+      });
+      expect(result.response?.status).toBe(201);
+      const bot = result.data as TelegramBotDto;
+      createdBotIds.push(bot.id);
+      return bot;
+    }
+
+    it('creates an AUTH bot and returns pluginType in list and get', async () => {
+      const created = await createAuthBot(adminA, 'Auth Bot');
+      expect(created.pluginType).toBe('AUTH');
+      expect(created.isLoginActive).toBe(false);
+
+      const list = await adminA.sdk.telegramBotsControllerListV1();
+      const fromList = (list.data as TelegramBotDto[]).find(
+        (b) => b.id === created.id,
+      );
+      expect(fromList?.pluginType).toBe('AUTH');
+
+      const got = await adminA.sdk.telegramBotsControllerGetV1({
+        path: { id: created.id },
+      });
+      expect((got.data as TelegramBotDto).pluginType).toBe('AUTH');
+
+      await adminA.sdk.telegramBotsControllerRemoveV1({
+        path: { id: created.id },
+      });
+    });
+
+    it('creates a MIXED bot and allows it as active login bot', async () => {
+      const created = await createAuthBot(adminA, 'Mixed Bot', {
+        pluginType: 'MIXED',
+      });
+      expect(created.pluginType).toBe('MIXED');
+      expect(created.isLoginActive).toBe(false);
+
+      const enabled = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: created.id },
+        body: { isLoginActive: true } as any,
+      });
+      expect(enabled.response?.status).toBe(200);
+      expect((enabled.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      await adminA.sdk.telegramBotsControllerRemoveV1({
+        path: { id: created.id },
+      });
+    });
+
+    it('rejects an invalid pluginType with 400 and keeps the old type', async () => {
+      const created = await adminA.sdk.telegramBotsControllerCreateV1({
+        body: {
+          name: 'Bad Type',
+          botToken: '123456:AAHvalidTokenHere',
+          pluginType: 'NOPE',
+        } as any,
+      });
+      expect(created.response?.status).toBe(400);
+      expect(messageOf(created.error)).toContain(
+        'pluginType must be one of: CHAT, AUTH, MIXED',
+      );
+
+      const bot = await createAuthBot(adminA, 'Typed Bot');
+      const patched = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { pluginType: 'NOPE' } as any,
+      });
+      expect(patched.response?.status).toBe(400);
+
+      const got = await adminA.sdk.telegramBotsControllerGetV1({
+        path: { id: bot.id },
+      });
+      expect((got.data as TelegramBotDto).pluginType).toBe('AUTH');
+      await adminA.sdk.telegramBotsControllerRemoveV1({
+        path: { id: bot.id },
+      });
+    });
+
+    it('enables login active and atomically resets the previous active bot across owners', async () => {
+      const first = await createAuthBot(adminA, 'First Auth');
+      const second = await createAuthBot(adminB, 'Second Auth');
+
+      const enableFirst = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: first.id },
+        body: { isLoginActive: true } as any,
+      });
+      expect(enableFirst.response?.status).toBe(200);
+      expect((enableFirst.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      const enableSecond = await adminB.sdk.telegramBotsControllerUpdateV1({
+        path: { id: second.id },
+        body: { isLoginActive: true } as any,
+      });
+      expect(enableSecond.response?.status).toBe(200);
+      expect((enableSecond.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      const firstAfter = await adminA.sdk.telegramBotsControllerGetV1({
+        path: { id: first.id },
+      });
+      expect((firstAfter.data as TelegramBotDto).isLoginActive).toBe(false);
+
+      // Manual off frees the flag; next ineligible attempt must not touch it.
+      const disable = await adminB.sdk.telegramBotsControllerUpdateV1({
+        path: { id: second.id },
+        body: { isLoginActive: false } as any,
+      });
+      expect(disable.response?.status).toBe(200);
+      expect((disable.data as TelegramBotDto).isLoginActive).toBe(false);
+
+      await adminA.sdk.telegramBotsControllerRemoveV1({
+        path: { id: first.id },
+      });
+      await adminB.sdk.telegramBotsControllerRemoveV1({
+        path: { id: second.id },
+      });
+    });
+
+    it('returns 400 for ineligible bots without changing the current active bot', async () => {
+      const active = await createAuthBot(adminA, 'Eligible Auth');
+      const enableActive = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: active.id },
+        body: { isLoginActive: true } as any,
+      });
+      expect((enableActive.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      const chatBot = await adminA.sdk.telegramBotsControllerCreateV1({
+        body: {
+          name: 'Chat Only',
+          botToken: '123456:AAHchatBotToken',
+          botUsername: 'chat_only_bot',
+        },
+      });
+      const chat = chatBot.data as TelegramBotDto;
+      createdBotIds.push(chat.id);
+
+      const disabledAuth = await createAuthBot(adminA, 'Disabled Auth', {
+        isActive: false,
+      });
+      const noUsername = await createAuthBot(adminA, 'No Username', {
+        botUsername: undefined,
+      });
+
+      for (const id of [chat.id, disabledAuth.id, noUsername.id]) {
+        const attempt = await adminA.sdk.telegramBotsControllerUpdateV1({
+          path: { id },
+          body: { isLoginActive: true } as any,
+        });
+        expect(attempt.response?.status).toBe(400);
+        expect(messageOf(attempt.error)).toContain(
+          'pluginType is AUTH or MIXED, isActive is true and botUsername is set',
+        );
+      }
+
+      const activeAfter = await adminA.sdk.telegramBotsControllerGetV1({
+        path: { id: active.id },
+      });
+      expect((activeAfter.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      for (const id of [active.id, chat.id, disabledAuth.id, noUsername.id]) {
+        await adminA.sdk.telegramBotsControllerRemoveV1({
+          path: { id },
+        });
+      }
+    });
+
+    it('auto-resets isLoginActive on disable, type switch to CHAT or cleared username', async () => {
+      const bot = await createAuthBot(adminA, 'Auto Reset');
+
+      const enable = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { isLoginActive: true } as any,
+      });
+      expect((enable.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      const disabled = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { isActive: false },
+      });
+      expect(disabled.response?.status).toBe(200);
+      expect((disabled.data as TelegramBotDto).isLoginActive).toBe(false);
+
+      const reenabled = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { isActive: true },
+      });
+      expect(reenabled.response?.status).toBe(200);
+
+      const enableAgain = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { isLoginActive: true } as any,
+      });
+      expect((enableAgain.data as TelegramBotDto).isLoginActive).toBe(true);
+
+      const switched = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { pluginType: 'CHAT' } as any,
+      });
+      expect(switched.response?.status).toBe(200);
+      const switchedBot = switched.data as TelegramBotDto;
+      expect(switchedBot.pluginType).toBe('CHAT');
+      expect(switchedBot.isLoginActive).toBe(false);
+
+      const backToAuth = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { pluginType: 'AUTH' } as any,
+      });
+      expect(backToAuth.response?.status).toBe(200);
+      await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { isLoginActive: true } as any,
+      });
+
+      const cleared = await adminA.sdk.telegramBotsControllerUpdateV1({
+        path: { id: bot.id },
+        body: { botUsername: null },
+      });
+      expect(cleared.response?.status).toBe(200);
+      const clearedBot = cleared.data as TelegramBotDto;
+      expect(clearedBot.botUsername).toBeNull();
+      expect(clearedBot.isLoginActive).toBe(false);
+
+      await adminA.sdk.telegramBotsControllerRemoveV1({
+        path: { id: bot.id },
+      });
     });
   });
 

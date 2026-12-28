@@ -51,6 +51,27 @@ enum BotPluginTaskStatus {
 }
 
 /**
+ * Routing kind of a Telegram bot: CHAT is the ordinary conversation bot,
+ * AUTH is the login bot that confirms browser login hashes (`/start <hash>`),
+ * MIXED serves both chat updates and login confirmations on the same bot.
+ */
+enum TelegramBotPluginType {
+  CHAT
+  AUTH
+  MIXED
+}
+
+/**
+ * Browser login session status. EXPIRED is not stored: it is computed from
+ * `expiresAt` at read time to avoid background cleanup jobs.
+ */
+enum TelegramLoginSessionStatus {
+  PENDING
+  CONFIRMED
+  CONSUMED
+}
+
+/**
  * Active language of a user, used by translatable bot features (today only
  * the settings plugin). Members are literally `en`/`ru` (no `@map`): the
  * prisma-client generator emits the member names as the runtime values, so
@@ -87,8 +108,10 @@ model User {
   presets      ButtonPreset[]
   taxiOrders   TaxiOrder[]
 
-  ownedTelegramBots TelegramBot[] @relation("BotOwner")
-  telegramBot       TelegramBot?  @relation("UserActiveBot", fields: [telegramBotId], references: [id], onDelete: SetNull)
+  ownedTelegramBots      TelegramBot[]          @relation("BotOwner")
+  telegramBot            TelegramBot?           @relation("UserActiveBot", fields: [telegramBotId], references: [id], onDelete: SetNull)
+  telegramAuthIdentities TelegramAuthIdentity[]
+  telegramLoginSessions  TelegramLoginSession[]
 
   @@map("users")
 }
@@ -104,6 +127,8 @@ model ApiKey {
 
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  loginSessions TelegramLoginSession[]
 
   @@map("api_keys")
 }
@@ -252,22 +277,68 @@ model ButtonPreset {
  * guards the public webhook route. `isActive` gates the whole transport bridge.
  */
 model TelegramBot {
-  id            String   @id @default(cuid())
+  id            String                @id @default(cuid())
   ownerId       String
   name          String
   botToken      String
   botUsername   String?
-  isActive      Boolean  @default(true)
-  webhookSecret String   @default(cuid())
+  isActive      Boolean               @default(true)
+  pluginType    TelegramBotPluginType @default(CHAT)
+  isLoginActive Boolean               @default(false)
+  webhookSecret String                @default(cuid())
   settings      Json?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
 
-  owner User   @relation("BotOwner", fields: [ownerId], references: [id], onDelete: Cascade)
-  users User[] @relation("UserActiveBot")
+  owner         User                   @relation("BotOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  users         User[]                 @relation("UserActiveBot")
+  loginSessions TelegramLoginSession[]
 
   @@index([ownerId])
+  @@index([isLoginActive])
   @@map("telegram_bots")
+}
+
+/**
+ * Browser login session created by the site: only the SHA-256 digest of the
+ * one-time raw hash is stored. The AUTH bot confirms it via `/start <hash>`,
+ * the browser polls by raw hash until it receives the API key exactly once.
+ */
+model TelegramLoginSession {
+  id          String                     @id @default(cuid())
+  hash        String                     @unique
+  botId       String
+  status      TelegramLoginSessionStatus @default(PENDING)
+  expiresAt   DateTime
+  userId      String?
+  apiKeyId    String?
+  confirmedAt DateTime?
+  consumedAt  DateTime?
+  createdAt   DateTime                   @default(now())
+
+  bot    TelegramBot @relation(fields: [botId], references: [id], onDelete: Cascade)
+  user   User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  apiKey ApiKey?     @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+
+  @@index([botId])
+  @@index([expiresAt])
+  @@map("telegram_login_sessions")
+}
+
+/**
+ * Link between a Telegram account (`telegramUserId`) and the site user it
+ * logs in as; repeated Telegram logins reuse the same user.
+ */
+model TelegramAuthIdentity {
+  id             String   @id @default(cuid())
+  telegramUserId String   @unique
+  userId         String
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("telegram_auth_identities")
 }
 
 /**

@@ -116,6 +116,40 @@ describe('CrudFormComponent', () => {
     expect(fieldErrors().join(' ')).toContain('Километраж — целое число ≥ 0');
   });
 
+  it('select field emits the chosen option and prefills it for editing', () => {
+    const selectFields: CrudFormField[] = [
+      {
+        key: 'pluginType',
+        label: 'Тип плагина',
+        type: 'select',
+        initial: 'CHAT',
+        options: [
+          { value: 'CHAT', label: 'CHAT — чат-бот' },
+          { value: 'AUTH', label: 'AUTH — авторизация' },
+        ],
+      },
+    ];
+    fixture.componentRef.setInput('fields', selectFields);
+    fixture.detectChanges();
+    let submitted: Record<string, CrudFormFieldValue> | null = null;
+    fixture.componentInstance.save.subscribe((values) => (submitted = values));
+
+    const select = (fixture.nativeElement as HTMLElement).querySelector(
+      'select[data-key="pluginType"]',
+    ) as HTMLSelectElement;
+    expect(select.value).toBe('CHAT');
+
+    select.value = 'AUTH';
+    select.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    submitForm();
+    expect(submitted).toEqual({ pluginType: 'AUTH' });
+
+    fixture.componentInstance.prefill({ pluginType: 'CHAT' });
+    fixture.detectChanges();
+    expect(select.value).toBe('CHAT');
+  });
+
   it('prefill fills the controls for editing', () => {
     fixture.detectChanges();
     fixture.componentInstance.prefill({

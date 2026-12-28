@@ -1,18 +1,24 @@
-import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
-import { InlineKeyboard } from 'grammy';
+import {
+  Inject,
+  Injectable,
+  Logger,
+  OnApplicationBootstrap,
+} from '@nestjs/common';
 import type { Update } from 'grammy/types';
 import { Subscription } from 'rxjs';
-import { KeyboardButtonDto } from '../../crud/dto/keyboard.dto.js';
-import type { TelegramSender } from '../../interfaces/telegram-sender.interface.js';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import type {
   ChatEvent,
   DeliveryErrorSnapshot,
 } from '../interfaces/chat-event.interface.js';
+import {
+  TELEGRAM_BOT_UPDATE_HANDLERS,
+  type TelegramBotUpdateHandler,
+} from '../plugins/telegram-bot-handler.interface.js';
 import { ChatEventsService } from './chat-events.service.js';
 import { ChatService } from './chat.service.js';
 import { TelegramBindingService } from './telegram-binding.service.js';
-import { createTelegramBot } from './telegram-bot.factory.js';
+import { TelegramSenderRegistry } from './telegram-sender-registry.service.js';
 
 /** Telegram's hard limit on `callback_data` (bytes). */
 const TG_CALLBACK_DATA_MAX_BYTES = 64;
@@ -31,19 +37,6 @@ function isMessageNotModifiedError(err: unknown): boolean {
         : String(err);
   return message.toLowerCase().includes('message is not modified');
 }
-
-/** Builds a Telegram inline keyboard from plugin/operator buttons. */
-function buildInlineKeyboard(
-  buttons?: KeyboardButtonDto[],
-): InlineKeyboard | undefined {
-  if (!buttons?.length) return undefined;
-  const markup = new InlineKeyboard();
-  for (const btn of buttons) {
-    markup.text(btn.title, btn.callbackData).row();
-  }
-  return markup;
-}
-
 /**
  * Infrastructure service that bridges the internal chat engine and the
  * Telegram Bot API. Handles both directions:
@@ -68,24 +61,21 @@ function buildInlineKeyboard(
  *   callback queries) by delegating to `ChatService` and `TelegramBindingService`.
  *
  * The service maintains a lazy registry of grammY `Bot` instances keyed by
- * `TelegramBot.id`, recreated on token change.
+ * `TelegramBot.id`, recreated on token change (shared `TelegramSenderRegistry`).
  */
 @Injectable()
 export class TelegramBridgeService implements OnApplicationBootstrap {
   private readonly logger = new Logger(TelegramBridgeService.name);
   private subscription: Subscription | null = null;
 
-  /** Lazy cache of sender instances, invalidated when token changes. */
-  private readonly senders = new Map<
-    string,
-    { token: string; sender: TelegramSender }
-  >();
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly chatEvents: ChatEventsService,
     private readonly chatService: ChatService,
     private readonly bindingService: TelegramBindingService,
+    private readonly senderRegistry: TelegramSenderRegistry,
+    @Inject(TELEGRAM_BOT_UPDATE_HANDLERS)
+    private readonly updateHandlers: TelegramBotUpdateHandler[],
   ) {}
 
   // ─── Lifecycle ──────────────────────────────────────────────────────────────
@@ -138,7 +128,10 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
       });
       if (!bot || !bot.isActive) return;
 
-      const sender = this.getOrCreateSender(bot.id, bot.botToken);
+      const sender = this.senderRegistry.getOrCreateSender(
+        bot.id,
+        bot.botToken,
+      );
 
       // Filter out buttons that exceed Telegram's callback_data byte limit.
       const tgButtons = event.buttons?.filter(
@@ -293,8 +286,11 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
   // ─── Incoming (Telegram → internal) ────────────────────────────────────────
 
   /**
-   * Processes a single Telegram update. Validates the webhook secret, then
-   * dispatches to the appropriate handler.
+   * Processes a single Telegram update. Validates the webhook secret, ignores
+   * updates for inactive bots, then routes by the bot's plugin type: `AUTH`
+   * bots go to the registered plugin-type handler, `CHAT` bots keep the chat
+   * bridge logic below, and `MIXED` bots serve chat updates while delegating
+   * `/start <payload>` login confirmations to the `AUTH` handler.
    *
    * @returns true when the update was handled (or validly ignored), false
    *   when the secret did not match (caller should return 403).
@@ -312,6 +308,7 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
         isActive: true,
         botToken: true,
         name: true,
+        pluginType: true,
       },
     });
     if (!bot) return false;
@@ -325,8 +322,28 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     // Inactive bot — ignore all updates.
     if (!bot.isActive) return true;
 
+    const isMixed = bot.pluginType === 'MIXED';
+    if (bot.pluginType !== 'CHAT' && !isMixed) {
+      const handler = this.updateHandlers.find(
+        (h) => h.pluginType === bot.pluginType,
+      );
+      if (!handler) {
+        this.logger.warn(
+          `No update handler registered for bot plugin type ${bot.pluginType} (bot ${botId})`,
+        );
+        return true;
+      }
+      await handler.handle({
+        botId,
+        botToken: bot.botToken,
+        botName: bot.name,
+        update,
+      });
+      return true;
+    }
+
     if (update.message?.text) {
-      await this.handleMessage(botId, update, bot.botToken, bot.name);
+      await this.handleMessage(botId, update, bot.botToken, bot.name, isMixed);
     } else if (update.callback_query) {
       await this.handleCallbackQuery(botId, update, bot.botToken, bot.name);
     }
@@ -339,9 +356,11 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     update: Update,
     botToken: string,
     botName: string,
+    mixed = false,
   ): Promise<void> {
     const message = update.message!;
-    const text = message.text!;
+    const rawText = message.text!;
+    const text = rawText.trim();
     const chatId = String(message.chat.id);
 
     // /start <token> — binding flow. An empty token (e.g. a stray trailing
@@ -366,7 +385,27 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
           }
           return;
         }
-        const sender = this.getOrCreateSender(botId, botToken);
+        if (mixed) {
+          // A MIXED bot uses `/start <payload>` both for chat binding tokens
+          // and for browser login hashes: a payload that is not a valid
+          // binding token is confirmed by the AUTH handler.
+          const authHandler = this.updateHandlers.find(
+            (h) => h.pluginType === 'AUTH',
+          );
+          if (authHandler) {
+            await authHandler.handle({
+              botId,
+              botToken,
+              botName,
+              update,
+            });
+            return;
+          }
+          this.logger.warn(
+            `No AUTH update handler registered for MIXED bot ${botId}`,
+          );
+        }
+        const sender = this.senderRegistry.getOrCreateSender(botId, botToken);
         await sender
           .sendMessage(chatId, '⚠️ Invalid or expired token.')
           .catch((err) =>
@@ -380,9 +419,9 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     const user = await this.resolveUser(botId, chatId);
     if (!user) return;
 
-    const sender = this.getOrCreateSender(botId, botToken);
+    const sender = this.senderRegistry.getOrCreateSender(botId, botToken);
     await this.chatService
-      .sendMessage(user, text, {
+      .sendMessage(user, rawText, {
         channel: 'TELEGRAM',
         botName,
         telegramMessageId: message.message_id,
@@ -407,7 +446,7 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
     const user = await this.resolveUser(botId, chatId);
     if (!user) return;
 
-    const sender = this.getOrCreateSender(botId, botToken);
+    const sender = this.senderRegistry.getOrCreateSender(botId, botToken);
 
     // Answer the callback query to remove the spinner.
     await sender.answerCallbackQuery(cq.id).catch(() => {});
@@ -438,79 +477,9 @@ export class TelegramBridgeService implements OnApplicationBootstrap {
   // ─── Sender registry ───────────────────────────────────────────────────────
 
   /**
-   * Returns a cached `TelegramSender` for the given bot, creating one if the
-   * token has changed or no sender exists yet.
-   */
-  private getOrCreateSender(botId: string, token: string): TelegramSender {
-    const cached = this.senders.get(botId);
-    if (cached && cached.token === token) {
-      return cached.sender;
-    }
-
-    const sender = this.createSender(token);
-    this.senders.set(botId, { token, sender });
-    return sender;
-  }
-
-  /**
-   * Factory method (protected for testability). Creates a grammy-backed
-   * `TelegramSender`.
-   */
-  protected createSender(token: string): TelegramSender {
-    const bot = createTelegramBot(token, 'message sender');
-    return {
-      async sendMessage(
-        chatId: string,
-        text: string,
-        buttons?: KeyboardButtonDto[],
-        replyToMessageId?: number,
-      ): Promise<number | null> {
-        const reply_markup = buildInlineKeyboard(buttons);
-        const options: {
-          reply_markup?: InlineKeyboard;
-          reply_to_message_id?: number;
-        } = {};
-        if (reply_markup) {
-          options.reply_markup = reply_markup;
-        }
-        if (replyToMessageId !== undefined) {
-          options.reply_to_message_id = replyToMessageId;
-        }
-        const sent = await bot.api.sendMessage(
-          chatId,
-          text,
-          Object.keys(options).length ? options : undefined,
-        );
-        return sent.message_id;
-      },
-      async editMessageText(
-        chatId: string,
-        telegramMessageId: number,
-        text: string,
-        buttons?: KeyboardButtonDto[],
-      ): Promise<void> {
-        const reply_markup = buildInlineKeyboard(buttons);
-        const options: { reply_markup?: InlineKeyboard } = {};
-        if (reply_markup) {
-          options.reply_markup = reply_markup;
-        }
-        await bot.api.editMessageText(
-          chatId,
-          telegramMessageId,
-          text,
-          Object.keys(options).length ? options : undefined,
-        );
-      },
-      async answerCallbackQuery(callbackQueryId: string): Promise<void> {
-        await bot.api.answerCallbackQuery(callbackQueryId);
-      },
-    };
-  }
-
-  /**
    * Invalidates the cached sender for a bot (called when token changes).
    */
   invalidateSender(botId: string): void {
-    this.senders.delete(botId);
+    this.senderRegistry.invalidateSender(botId);
   }
 }

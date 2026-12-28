@@ -711,6 +711,14 @@ export type CreateTelegramBotRequestDto = {
      * Create the bot active (default) or disabled
      */
     isActive?: boolean;
+    /**
+     * Bot plugin routing kind (defaults to CHAT)
+     */
+    pluginType?: 'CHAT' | 'AUTH' | 'MIXED';
+    /**
+     * Make this bot the active login bot (requires pluginType AUTH or MIXED, isActive true and botUsername)
+     */
+    isLoginActive?: boolean;
 };
 
 export type TelegramBotDto = {
@@ -734,6 +742,14 @@ export type TelegramBotDto = {
      * Whether the bot is active (gates the transport bridge)
      */
     isActive: boolean;
+    /**
+     * Bot plugin routing kind: CHAT is the ordinary conversation bot, AUTH is the login bot, MIXED handles both chat and login
+     */
+    pluginType: 'CHAT' | 'AUTH' | 'MIXED';
+    /**
+     * Whether this bot is the single active bot used to log in via Telegram
+     */
+    isLoginActive: boolean;
     /**
      * Arbitrary per-bot settings object (opaque to the server today), or null when none were stored.
      */
@@ -765,6 +781,8 @@ export type UpdateTelegramBotRequestDto = {
         [key: string]: unknown;
     } | null;
     isActive?: boolean;
+    pluginType?: 'CHAT' | 'AUTH' | 'MIXED';
+    isLoginActive?: boolean;
 };
 
 export type TelegramLaunchDto = {
@@ -776,6 +794,51 @@ export type TelegramLaunchDto = {
      * One-time binding token embedded in the URL
      */
     token: string;
+};
+
+export type TelegramLoginConfigDto = {
+    /**
+     * Whether Telegram login is currently available (an active login bot is configured)
+     */
+    enabled: boolean;
+    /**
+     * Display name of the active login bot, or null
+     */
+    botName: string | null;
+    /**
+     * Telegram username of the active login bot, or null
+     */
+    botUsername: string | null;
+};
+
+export type TelegramLoginSessionCreatedDto = {
+    /**
+     * One-time raw login hash to poll GET /auth/telegram/sessions/:hash with
+     */
+    hash: string;
+    /**
+     * Absolute t.me deep-link to the active login bot with the hash as the start parameter
+     */
+    url: string;
+    /**
+     * Telegram username of the bot the session is bound to
+     */
+    botUsername: string;
+    /**
+     * When the login session expires (ISO-8601)
+     */
+    expiresAt: string;
+};
+
+export type TelegramLoginSessionStatusDto = {
+    /**
+     * Session status; EXPIRED is computed from expiresAt and never stored
+     */
+    status: 'PENDING' | 'CONFIRMED' | 'CONSUMED' | 'EXPIRED';
+    /**
+     * Issued API key secret, present only in the first CONFIRMED response
+     */
+    apiKey?: string;
 };
 
 export type TaxiCityDto = {
@@ -2585,6 +2648,74 @@ export type TelegramLaunchControllerLaunchV1Responses = {
 };
 
 export type TelegramLaunchControllerLaunchV1Response = TelegramLaunchControllerLaunchV1Responses[keyof TelegramLaunchControllerLaunchV1Responses];
+
+export type TelegramLoginControllerConfigV1Data = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/telegram';
+};
+
+export type TelegramLoginControllerConfigV1Responses = {
+    200: TelegramLoginConfigDto;
+};
+
+export type TelegramLoginControllerConfigV1Response = TelegramLoginControllerConfigV1Responses[keyof TelegramLoginControllerConfigV1Responses];
+
+export type TelegramLoginControllerCreateSessionV1Data = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/telegram/sessions';
+};
+
+export type TelegramLoginControllerCreateSessionV1Errors = {
+    /**
+     * No active login bot is configured
+     */
+    400: ApiErrorDto;
+};
+
+export type TelegramLoginControllerCreateSessionV1Error = TelegramLoginControllerCreateSessionV1Errors[keyof TelegramLoginControllerCreateSessionV1Errors];
+
+export type TelegramLoginControllerCreateSessionV1Responses = {
+    /**
+     * One-time hash, deep-link to the login bot and expiry
+     */
+    201: TelegramLoginSessionCreatedDto;
+};
+
+export type TelegramLoginControllerCreateSessionV1Response = TelegramLoginControllerCreateSessionV1Responses[keyof TelegramLoginControllerCreateSessionV1Responses];
+
+export type TelegramLoginControllerStatusV1Data = {
+    body?: never;
+    path: {
+        /**
+         * One-time raw login hash issued by POST /auth/telegram/sessions
+         */
+        hash: string;
+    };
+    query?: never;
+    url: '/api/v1/auth/telegram/sessions/{hash}';
+};
+
+export type TelegramLoginControllerStatusV1Errors = {
+    /**
+     * Unknown login hash
+     */
+    404: ApiErrorDto;
+};
+
+export type TelegramLoginControllerStatusV1Error = TelegramLoginControllerStatusV1Errors[keyof TelegramLoginControllerStatusV1Errors];
+
+export type TelegramLoginControllerStatusV1Responses = {
+    /**
+     * Session status; the API key secret is returned once with CONFIRMED
+     */
+    200: TelegramLoginSessionStatusDto;
+};
+
+export type TelegramLoginControllerStatusV1Response = TelegramLoginControllerStatusV1Responses[keyof TelegramLoginControllerStatusV1Responses];
 
 export type TelegramWebhookControllerReceiveData = {
     body?: never;

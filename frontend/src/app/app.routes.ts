@@ -19,6 +19,14 @@ export const routes: Routes = [
     canActivate: [requireAuthGuard],
   },
   {
+    path: 'profile',
+    loadComponent: () =>
+      import('./domain/profile/profile.component').then(
+        (m) => m.ProfileComponent,
+      ),
+    canActivate: [requireAuthGuard],
+  },
+  {
     path: 'mock-bot',
     loadComponent: () =>
       import('./domain/mock-bot/mock-bot.component').then(
