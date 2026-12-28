@@ -13,6 +13,7 @@ import { normalizeLanguage } from '../../../utils/language.js';
 import {
   BotPlugin,
   BotPluginContext,
+  BotPluginMenuEntry,
   BotPluginReply,
   BotPluginSourceKind,
 } from '../bot-plugin.interface.js';
@@ -34,12 +35,13 @@ type DraftStep = 'from' | 'to' | 'svc' | 'confirm' | `dyn:${string}`;
 
 /**
  * Dictionary items per page on the wizard's list steps (design D4). Sized so
- * the worst page — 8 items + back + next + done + cancel — is exactly
- * MAX_BUTTONS: a dictionary of any size renders without tripping
- * buttonsSchema, which the dispatcher would otherwise swallow silently
- * (step reply dropped, the user sees nothing after the press).
+ * the worst page — 7 items + back + next + done + cancel + the automatic
+ * «Back to main menu» button — is exactly MAX_BUTTONS: a dictionary of any
+ * size renders without tripping buttonsSchema, which the dispatcher would
+ * otherwise swallow silently (step reply dropped, the user sees nothing
+ * after the press).
  */
-const PAGE_SIZE = 8;
+const PAGE_SIZE = 7;
 
 /**
  * One dynamic-step answer stored on the draft (design D2). `stepTitle` and
@@ -191,13 +193,21 @@ function parsePage(raw: string | undefined): number {
  * Navigation flows (step transitions, page navigation, service toggle,
  * «Готово» and the «Назад» step rollback) mark the reply with `editLast`
  * (design D12): the dispatcher rewrites the wizard's screen message in
- * place. Terminal replies (success, noPrice/noCar refusals, stale-button
- * refusal, cancellation) and the /taxi entry stay regular new messages.
+ * place. Step and confirmation screens also carry `navigation: true` (design
+ * D3) so the dispatcher appends the automatic «Back to main menu» button,
+ * including on the `/taxi` entry (which stays a new message). Terminal
+ * replies (success, noPrice/noCar refusals, stale-button refusal,
+ * cancellation) stay bare strings without the flag.
  */
 @Injectable()
 export class TaxiPlugin implements BotPlugin {
   readonly name = 'taxi';
   readonly handlesCallbacks = true;
+
+  readonly menu: BotPluginMenuEntry = {
+    title: { en: 'Taxi', ru: 'Такси' },
+    open: ({ user }) => this.handle({ user, content: TRIGGER, kind: 'TEXT' }),
+  };
 
   private readonly logger = new Logger(TaxiPlugin.name);
 
@@ -906,13 +916,15 @@ export class TaxiPlugin implements BotPlugin {
   /**
    * Renders one page of a dictionary step (design D4): at most PAGE_SIZE
    * item buttons plus navigation and control buttons, staying within
-   * MAX_BUTTONS on every page — 8 items + back + next + done + cancel = 12.
-   * The page lives in the button payloads only; the draft row is untouched,
-   * and the title gains a «page N of M» suffix only when paginated. With
-   * `stepBack` (design D13) page 1 renders «Назад» as a step rollback
-   * (`taxi:back`) — later pages keep the page-nav «Назад»; step 1 passes
-   * false and never shows the button. With `editLast` (design D12) the
-   * screen reply is an in-place edit of the wizard's message.
+   * MAX_BUTTONS on every page — 7 items + back + next + done + cancel + the
+   * automatic main-menu button = 12. The page lives in the button payloads
+   * only; the draft row is untouched, and the title gains a «page N of M»
+   * suffix only when paginated. With `stepBack` (design D13) page 1 renders
+   * «Назад» as a step rollback (`taxi:back`) — later pages keep the page-nav
+   * «Назад»; step 1 passes false and never shows the button. With `editLast`
+   * (design D12) the screen reply is an in-place edit of the wizard's
+   * message. Every step screen carries `navigation: true` (design D3) so the
+   * dispatcher appends the automatic main-menu button before validation.
    */
   private pagedReply(
     items: KeyboardButtonDto[],
@@ -957,6 +969,7 @@ export class TaxiPlugin implements BotPlugin {
             })})`
           : title,
       buttons,
+      navigation: true,
       ...(editLast ? { editLast: true } : {}),
     };
   }
@@ -1017,6 +1030,7 @@ export class TaxiPlugin implements BotPlugin {
         { title: texts.confirmBtn, callbackData: 'taxi:confirm' },
         { title: texts.cancelBtn, callbackData: 'taxi:cancel' },
       ],
+      navigation: true,
       ...(editLast ? { editLast: true } : {}),
     };
   }

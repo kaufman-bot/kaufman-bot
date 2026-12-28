@@ -32,6 +32,12 @@ import {
   BotPluginReply,
   BotPluginSourceKind,
 } from './bot-plugin.interface.js';
+import {
+  appendMainMenuBackButton,
+  buildMainMenuReply,
+  isNavigationReply,
+  resolveMainMenuAction,
+} from './main-menu/main-menu.js';
 
 /** Interval between recovery sweeps (ms). */
 const SWEEP_INTERVAL_MS = 30_000;
@@ -151,32 +157,86 @@ export class BotPluginsService
       return;
     }
 
-    const plugin = this.plugins.find(
-      (candidate) =>
-        (kind === 'TEXT' || candidate.handlesCallbacks === true) &&
-        candidate.canHandle(content, kind),
-    );
-    if (!plugin) {
-      // No plugin matched: the message is fully processed without a reply.
-      await this.completeTask(messageId);
-      return;
+    let reply: BotPluginReply;
+    let navigation = false;
+    let actor = 'main-menu';
+
+    const menuAction = resolveMainMenuAction(content, kind);
+    if (menuAction?.type === 'start' || menuAction?.type === 'home') {
+      // The main menu is rebuilt from the registry on every call: `/start`
+      // opens a new message, `menu:home` replaces the current plugin screen
+      // in place. The menu itself never carries a back button.
+      const menu = buildMainMenuReply(this.plugins, user);
+      reply = menuAction.type === 'home' ? { ...menu, editLast: true } : menu;
+    } else if (menuAction?.type === 'open') {
+      const target = this.plugins.find(
+        (candidate) =>
+          candidate.menu !== undefined && candidate.name === menuAction.name,
+      );
+      if (!target?.menu) {
+        // A stale/removed plugin button falls back to the current main menu
+        // in the same message instead of silence or an error (design D1).
+        this.logger.warn(
+          `Main menu button references unknown plugin "${menuAction.name}"; showing the main menu`,
+        );
+        reply = { ...buildMainMenuReply(this.plugins, user), editLast: true };
+      } else {
+        try {
+          reply = await target.menu.open({ user });
+        } catch (error) {
+          this.logger.error(
+            `Plugin "${target.name}" failed to open from the main menu: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+          await this.completeTask(messageId);
+          return;
+        }
+        actor = target.name;
+        // A start screen opened from the menu always replaces the menu message
+        // and is a navigation screen even when the plugin replied with a bare
+        // string (single-reply plugins like ping-pong/time).
+        reply =
+          typeof reply === 'string'
+            ? { text: reply, editLast: true }
+            : { ...reply, editLast: true };
+        navigation = true;
+      }
+    } else {
+      const plugin = this.plugins.find(
+        (candidate) =>
+          (kind === 'TEXT' || candidate.handlesCallbacks === true) &&
+          candidate.canHandle(content, kind),
+      );
+      if (!plugin) {
+        // No plugin matched: the message is fully processed without a reply.
+        await this.completeTask(messageId);
+        return;
+      }
+
+      try {
+        reply = await plugin.handle({ user, content, kind });
+      } catch (error) {
+        // A plugin failure never affects the user's send: log it and close the
+        // task so a persistently failing plugin is not retried forever (the
+        // missing reply is the documented isolation behavior). If even this
+        // update fails, the task stays PROCESSING and the sweep retries later.
+        this.logger.error(
+          `Plugin "${plugin.name}" failed to handle message: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        await this.completeTask(messageId);
+        return;
+      }
+      actor = plugin.name;
+      navigation = isNavigationReply(reply);
     }
 
-    let reply: BotPluginReply;
-    try {
-      reply = await plugin.handle({ user, content, kind });
-    } catch (error) {
-      // A plugin failure never affects the user's send: log it and close the
-      // task so a persistently failing plugin is not retried forever (the
-      // missing reply is the documented isolation behavior). If even this
-      // update fails, the task stays PROCESSING and the sweep retries later.
-      this.logger.error(
-        `Plugin "${plugin.name}" failed to handle message: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-      await this.completeTask(messageId);
-      return;
+    if (navigation) {
+      // Added before `prepareReply`, so the 12-button cap is validated on the
+      // final keyboard that includes the automatic back button (design D3).
+      reply = appendMainMenuBackButton(reply, user);
     }
 
     const prepared = this.prepareReply(reply);
@@ -184,7 +244,7 @@ export class BotPluginsService
       // Same isolation policy as a thrown error: log, close the task, send
       // nothing, so a buggy reply cannot fail the request or loop retries.
       this.logger.error(
-        `Plugin "${plugin.name}" produced an invalid reply (${prepared.reason}); no bot message was sent`,
+        `Plugin "${actor}" produced an invalid reply (${prepared.reason}); no bot message was sent`,
       );
       await this.completeTask(messageId);
       return;
@@ -265,6 +325,23 @@ export class BotPluginsService
       ...(edited ? { edited: true } : {}),
     };
     this.chatEvents.publish(event);
+  }
+
+  /**
+   * Builds the validated main-menu reply for a user. Used by `ChatService`
+   * when the menu must be delivered without a user trigger (Telegram
+   * binding `/start <token>`), sharing the same text and keyboard as the
+   * `/start` dispatcher path.
+   */
+  buildMainMenu(user: User): {
+    text: string;
+    buttons?: KeyboardButtonDto[];
+  } {
+    const prepared = this.prepareReply(buildMainMenuReply(this.plugins, user));
+    if (!prepared.ok) {
+      throw new Error(`Main menu reply is invalid: ${prepared.reason}`);
+    }
+    return { text: prepared.text, buttons: prepared.buttons };
   }
 
   // --- recovery ----------------------------------------------------------
